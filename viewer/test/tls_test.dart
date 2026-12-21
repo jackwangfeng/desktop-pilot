@@ -1,0 +1,186 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pilot_viewer/client_native.dart';
+
+void main() {
+  test('socket diagnostics separate refused, unreachable and timeouts', () {
+    for (final code in [61, 111, 10061]) {
+      expect(
+        connectionError(
+          SocketException('secret', osError: OSError('secret', code)),
+        ),
+        contains('新邀请'),
+      );
+    }
+    expect(
+      connectionError(
+        const SocketException('secret', osError: OSError('secret', 10065)),
+      ),
+      contains('网卡'),
+    );
+    expect(
+      connectionError(
+        const SocketException('secret', osError: OSError('secret', 10060)),
+      ),
+      contains('超时'),
+    );
+  });
+  final token = 'bd' * 32;
+  final pin = 'ac' * 32;
+  String link(String server, String cert) => 'pilot+tls://$server#$cert.$token';
+  test(
+    'Only literal IPv4 endpoints with canonical port, pin, token are accepted',
+    () {
+      final good = link('192.168.1.22:6443', pin);
+      expect(validEndpoint(good), isTrue);
+      expect(validEndpoint('pilot://127.0.0.1:45321#$token'), isTrue);
+      expect(validEndpoint('http://127.0.0.1:45321/#secret'), isTrue);
+      for (final invalid in [
+        'pilot://192.168.1.22:6443#$token',
+        'http://192.168.1.22:6443/#secret',
+        '$good/a',
+        '$good?x',
+        '$good\n',
+        good.substring(0, good.length - 1),
+        good.replaceFirst(pin, pin.toUpperCase()),
+        good.replaceFirst(token, token.toUpperCase()),
+        for (final addr in [
+          'localhost:1',
+          '[::1]:1',
+          '127.1:3',
+          '127.0.0.1:001',
+          '127.0.0.1:1/path',
+          '127.0.0.1:1?query',
+          '127.0.0.1',
+          '10.0.0.5:65536',
+          '255.255.255.255:9',
+          '192.168.300.1:4',
+          '192.168.0.01:5',
+          'user@10.1.1.1:6',
+          '10.0.0.1:0',
+        ])
+          link(addr, pin),
+      ]) {
+        expect(validEndpoint(invalid), isFalse);
+      }
+      expect(connectionError(SocketException(good)), isNot(contains(token)));
+      expect(connectionError(StateError(good)), isNot(contains(token)));
+    },
+  );
+
+  test(
+    'TLS pin checked before token, authorized channel sends JSONL, retries reconnect',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('pilot-tls-test-');
+      addTearDown(() => dir.delete(recursive: true));
+      final generated = await Process.run('openssl', [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-days',
+        '1',
+        '-subj',
+        '/CN=127.0.0.1',
+        '-keyout',
+        'key.pem',
+        '-out',
+        'cert.pem',
+      ], workingDirectory: dir.path);
+      expect(generated.exitCode, 0);
+      final pem = await File('${dir.path}/cert.pem').readAsLines();
+      final cert = sha256
+          .convert(
+            base64.decode(pem.where((line) => !line.startsWith('---')).join()),
+          )
+          .toString();
+      final context = SecurityContext()
+        ..useCertificateChain('${dir.path}/cert.pem')
+        ..usePrivateKey('${dir.path}/key.pem');
+      final server = await SecureServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+        context,
+      );
+      addTearDown(server.close);
+      final address = '127.0.0.1:${server.port}';
+      final stalled = Completer<void>();
+      final received = <Object>[];
+      final sockets = <SecureSocket>[];
+      addTearDown(() {
+        for (final socket in sockets) {
+          socket.destroy();
+        }
+      });
+      server.listen(
+        (socket) {
+          sockets.add(socket);
+          var silent = false;
+          socket
+              .cast<List<int>>()
+              .transform(utf8.decoder)
+              .transform(const LineSplitter())
+              .listen(
+                (line) {
+                  received.add(jsonDecode(line));
+                  if ((received.last as Map)['base'] == 99) {
+                    silent = true;
+                    return;
+                  }
+                  socket.writeln('{"ok":false,"error":"unauthorized"}');
+                },
+                onError: (Object _) {},
+                onDone: () {
+                  if (silent) stalled.complete();
+                  socket.destroy();
+                },
+              );
+        },
+        onError: (Object error) {
+          expect(error, isA<HandshakeException>());
+        },
+      );
+      final original = endpoint;
+      addTearDown(() {
+        endpoint = original;
+      });
+      endpoint = link(address, pin);
+      final wrong = PilotTransport();
+      addTearDown(wrong.close);
+      await expectLater(
+        wrong.read(null),
+        throwsA(predicate<Object>((e) => connectionError(e).contains('指纹'))),
+      );
+      expect(received, isEmpty);
+      endpoint = link(address, cert);
+      final client = PilotTransport();
+      addTearDown(client.close);
+      for (final seq in [null, 17]) {
+        await expectLater(
+          client.read(seq),
+          throwsA(predicate<Object>((e) => connectionError(e).contains('授权'))),
+        );
+        expect(received.last, {'op': 'live', 'base': seq, 'token': token});
+      }
+      expect(received.length, 2);
+      expect(sockets.length, 2);
+      final retry = PilotTransport(timeout: const Duration(milliseconds: 900));
+      addTearDown(retry.close);
+      await expectLater(retry.read(99), throwsA(isA<TimeoutException>()));
+      await stalled.future.timeout(const Duration(seconds: 3));
+      await expectLater(
+        retry.read(null),
+        throwsA(predicate<Object>((e) => connectionError(e).contains('授权'))),
+      );
+      expect(sockets.length, 4);
+    },
+    skip: Platform.isLinux
+        ? false
+        : 'Linux test requires OpenSSL and Dart PEM keys',
+  );
+}

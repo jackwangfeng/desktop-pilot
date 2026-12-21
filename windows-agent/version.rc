@@ -1,0 +1,28 @@
+#pragma code_page(65001)
+#define STR(x) #x
+#define STRINGIFY(x) STR(x)
+101 ICON "viewer/windows/runner/resources/app_icon.ico"
+1 VERSIONINFO
+ FILEVERSION PILOT_VERSION
+ PRODUCTVERSION PILOT_VERSION
+ FILEOS 0x40004
+ FILETYPE 1
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "080404B0"
+  BEGIN
+   VALUE "CompanyName", "深圳市玖陆零壹科技有限责任公司"
+   VALUE "FileDescription", "DesktopPilot 远程桌面"
+   VALUE "FileVersion", STRINGIFY(PILOT_FILE)
+   VALUE "LegalCopyright", "© 2026 深圳市玖陆零壹科技有限责任公司"
+   VALUE "OriginalFilename", "DesktopPilot.exe"
+   VALUE "ProductName", "DesktopPilot"
+   VALUE "ProductVersion", STRINGIFY(PILOT_PRODUCT)
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x0804, 1200
+ END
+END

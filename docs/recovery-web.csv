@@ -1,0 +1,41 @@
+task,engine,verified,stable_correct_ms,controller_ms,status,exception,different_pixels_pct,same_controls,goal,url,suite,checks,check_ms,actions
+calc,dp,1,759,1358,done,0,0.0,1,Use the calculator buttons to compute 8 times 7. Leave the result displayed.,https://www.calculator.net/,sites,1,442,4
+calc,ff,1,795,1162,done,0,0.0,1,Use the calculator buttons to compute 8 times 7. Leave the result displayed.,https://www.calculator.net/,sites,0,0,5
+length,dp,1,572,2082,done,0,0.0028,1,Convert 3200 meters to kilometers. Leave the result visible.,https://www.unitconverters.net/length-converter.html,sites,1,1491,1
+length,ff,1,723,1144,done,0,0.0028,1,Convert 3200 meters to kilometers. Leave the result visible.,https://www.unitconverters.net/length-converter.html,sites,0,0,2
+wiki,dp,1,434,1570,done,0,0.00242,1,Expand the list of languages using Read Wikipedia in your language. Leave it expanded.,https://www.wikipedia.org/,sites,1,482,1
+wiki,ff,1,724,1383,done,0,0.00242,1,Expand the list of languages using Read Wikipedia in your language. Leave it expanded.,https://www.wikipedia.org/,sites,0,0,2
+date,dp,1,1057,1759,done,0,8.57353,1,Set the start date to 14 March 2027 and check Include end date. Leave the end date empty and do not calculate.,https://www.timeanddate.com/date/duration.html,sites,1,635,4
+date,ff,1,1344,1729,done,0,8.57353,1,Set the start date to 14 March 2027 and check Include end date. Leave the end date empty and do not calculate.,https://www.timeanddate.com/date/duration.html,sites,0,0,5
+temp,dp,1,405,1013,done,0,0.0,1,Use the preset button for 37 degrees Celsius to display its Fahrenheit equivalent.,https://www.rapidtables.com/convert/temperature/celsius-to-fahrenheit.html,sites,1,531,1
+temp,ff,1,664,1661,done,0,0.0,1,Use the preset button for 37 degrees Celsius to display its Fahrenheit equivalent.,https://www.rapidtables.com/convert/temperature/celsius-to-fahrenheit.html,sites,0,0,2
+map,dp,1,1035,1596,done,0,42.89716,0,Dismiss the Welcome to OpenStreetMap panel and enter Lisbon into the map search field. Leave it there without running the search.,https://www.openstreetmap.org/,sites,1,501,2
+map,ff,1,1171,1254,done,0,42.89716,0,Dismiss the Welcome to OpenStreetMap panel and enter Lisbon into the map search field. Leave it there without running the search.,https://www.openstreetmap.org/,sites,0,0,3
+python,dp,1,626,2179,done,0,0.0,1,Enter itertools into the Quick search box. Leave it there without running the search.,https://docs.python.org/3/,sites,1,1493,1
+python,ff,1,946,1033,done,0,0.0,1,Enter itertools into the Quick search box. Leave it there without running the search.,https://docs.python.org/3/,sites,0,0,2
+theme,dp,1,479,1452,done,0,4.57268,1,Switch the website to dark mode using the theme control.,https://www.w3schools.com/colors/colors_picker.asp,sites,1,481,1
+theme,ff,1,746,1265,done,0,4.57268,1,Switch the website to dark mode using the theme control.,https://www.w3schools.com/colors/colors_picker.asp,sites,0,0,2
+epoch,dp,1,845,2420,done,0,6.21999,0,Replace the Unix timestamp input with 1700000123 and leave it there without converting.,https://www.epochconverter.com/,field,1,1491,1
+epoch,ff,0,,839,stopped,0,6.21999,0,Replace the Unix timestamp input with 1700000123 and leave it there without converting.,https://www.epochconverter.com/,field,0,0,2
+giga,dp,1,1633,2275,done,0,0.00089,1,Choose percent difference between X and Y and enter 42 for X and 65 for Y. Stop before calculating.,https://www.gigacalculator.com/calculators/percentage-calculator.php,field,1,582,4
+giga,ff,0,,887,stopped,0,0.00089,1,Choose percent difference between X and Y and enter 42 for X and 65 for Y. Stop before calculating.,https://www.gigacalculator.com/calculators/percentage-calculator.php,field,0,0,2
+words,dp,1,753,1253,done,0,0.0,1,Enter exactly Pine river valley in the writing area. Leave the counter showing three words.,https://wordcounter.net/,field,1,446,2
+words,ff,1,1076,1935,done,0,0.0,1,Enter exactly Pine river valley in the writing area. Leave the counter showing three words.,https://wordcounter.net/,field,0,0,2
+todo,dp,1,489,1074,done,0,0.0,1,Create a single todo named Water plants by typing it and pressing Enter. Leave it active.,https://todomvc.com/examples/react/dist/,field,1,532,2
+todo,ff,0,,777,stopped,0,0.0,1,Create a single todo named Water plants by typing it and pressing Enter. Leave it active.,https://todomvc.com/examples/react/dist/,field,0,0,1
+search,dp,1,575,2144,done,0,1.29751,0,Enter alpine lakes in the web search field without running the search.,https://www.bing.com/,field,1,1498,1
+search,ff,1,836,1837,done,0,1.29751,0,Enter alpine lakes in the web search field without running the search.,https://www.bing.com/,field,0,0,2
+iana,dp,1,2999,2989,done,0,0.00254,1,Filter the root zone database by typing museum in Search Term. Leave the .museum row visible.,https://www.iana.org/domains/root/db,field,1,2323,2
+iana,ff,1,1212,858,stopped,0,0.00254,1,Filter the root zone database by typing museum in Search Term. Leave the .museum row visible.,https://www.iana.org/domains/root/db,field,0,0,1
+percent,dp,1,657,1210,done,0,0.00178,1,Use the first calculator to calculate 15 percent of 240. Leave the result displayed.,https://percentagecalculator.net/,field,1,477,3
+percent,ff,1,993,1252,done,0,0.00178,1,Use the first calculator to calculate 15 percent of 240. Leave the result displayed.,https://percentagecalculator.net/,field,0,0,4
+time,dp,1,1314,2031,done,0,0.0,1,"Set up 5 hours 24 minutes minus 2 hours 13 minutes, both seconds zero. Do not calculate.",https://www.timecalculator.net/,field,1,670,5
+time,ff,1,1393,1590,done,0,0.0,1,"Set up 5 hours 24 minutes minus 2 hours 13 minutes, both seconds zero. Do not calculate.",https://www.timecalculator.net/,field,0,0,6
+soup,dp,1,746,1272,done,0,0.15361,1,"Use the calculator buttons to add 6 and 9, then press equals. Leave the answer displayed.",https://www.calculatorsoup.com/calculators/math/basic.php,holdout,1,447,4
+soup,ff,1,1025,1169,done,0,0.15361,1,"Use the calculator buttons to add 6 and 9, then press equals. Leave the answer displayed.",https://www.calculatorsoup.com/calculators/math/basic.php,holdout,0,0,5
+miles,dp,1,626,2193,done,0,0.00076,1,Replace the current distance with 10 kilometers and leave the result in miles displayed.,https://www.metric-conversions.org/length/kilometers-to-miles.htm,holdout,1,1496,1
+miles,ff,1,833,897,stopped,0,0.00076,1,Replace the current distance with 10 kilometers and leave the result in miles displayed.,https://www.metric-conversions.org/length/kilometers-to-miles.htm,holdout,0,0,3
+wolf,dp,1,1335,3503,done,0,0.22977,0,Put the words solar eclipse into the query field without running the query. Leave the text there.,https://www.wolframalpha.com/,holdout,1,1498,1
+wolf,ff,0,,818,stopped,0,0.22977,0,Put the words solar eclipse into the query field without running the query. Leave the text there.,https://www.wolframalpha.com/,holdout,0,0,1
+geo,dp,0,,1461,no_progress,0,0.0,1,Open the scientific calculator settings with the gear button. Leave the settings panel open.,https://www.geogebra.org/scientific,holdout,1,0,1
+geo,ff,0,,867,done,0,0.0,1,Open the scientific calculator settings with the gear button. Leave the settings panel open.,https://www.geogebra.org/scientific,holdout,0,0,2

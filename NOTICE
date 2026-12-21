@@ -1,0 +1,9 @@
+DesktopPilot
+Copyright 2026 深圳市玖陆零壹科技有限责任公司
+
+Original project code is licensed under the Apache License, Version 2.0.
+The bundled ViewerText font is derived from Noto CJK. Its attribution and
+SIL Open Font License are included in viewer/assets/ViewerText-LICENSE.
+Flutter and its generated platform scaffolding retain their upstream terms.
+Other dependencies are distributed under their respective licenses.
+External models and third-party benchmark programs are not included.

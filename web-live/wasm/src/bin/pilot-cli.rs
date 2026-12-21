@@ -1,0 +1,147 @@
+//! CLI uses the same Agent as MCP, without a model, GUI or MCP runtime.
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "pilot-cli/targets.rs"]
+mod targets;
+
+#[cfg(not(target_arch = "wasm32"))]
+use {
+    pilot_web::agent::Agent,
+    serde_json::{Value, json},
+    std::io::{self, BufRead, Write},
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() -> std::io::Result<()> {
+    use std::{env, fs::OpenOptions};
+    let mut args = env::args().skip(1);
+    let socket = args.next().unwrap_or_default();
+    if socket.is_empty() || socket == "--help" {
+        println!(
+            "pilot-cli SOCKET|--invite-stdin [observe [new.png] | list_windows | session]\npilot-cli --invites-stdin session (invitation array first, then explicit target per command)\nSession reads one JSON object per line. Use list_windows, select_window with xid (capture only), or focus_window (raise selected). Use wait_for with name, optional role, stable_ms and timeout_ms for one enabled control. Use wait_change for pixel changes since the last observation. Use locate with base and template to find a unique image crop. Use release to forget the current frame. Use observe before invoke or set_text with frame, id and optional value. Use act_and_wait with action, frame, id and expect (name, optional role, stable_ms, timeout_ms) for single dispatch and outcome verification. Type quit to exit."
+        );
+        return Ok(());
+    }
+    let mut input = io::stdin().lock();
+    if socket == "--invites-stdin" {
+        if args.next().as_deref() != Some("session") || args.next().is_some() {
+            return Err(io::Error::other("expected --invites-stdin session"));
+        }
+        let mut targets = targets::Targets::read(&mut input)?;
+        return session(input, |req| Ok(targets.dispatch(req)));
+    }
+    let mut client = Agent::from_source(socket.as_ref(), &mut input)?;
+    let mut observe = |file: Option<String>| -> io::Result<()> {
+        let obs = client.observe()?;
+        if let Some(path) = file {
+            let png = obs.png()?;
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            opts.open(path)?.write_all(&png)?;
+        }
+        println!("{}", obs.metadata());
+        Ok(())
+    };
+    match args.next().as_deref() {
+        None | Some("observe") => return observe(args.next()),
+        Some("list_windows") => {
+            println!("{}", client.list_windows()?);
+            return Ok(());
+        }
+        Some("session") => (),
+        _ => {
+            return Err(io::Error::other(
+                "expected observe, list_windows or session",
+            ));
+        }
+    }
+    session(input, |req| command(&mut client, req))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn command(client: &mut Agent, req: Value) -> io::Result<Value> {
+    if req.get("target").is_some() {
+        client.release();
+        return Ok(json!({"ok":false,"error":"unexpected_target"}));
+    }
+    Ok(match req["op"].as_str() {
+        Some("list_windows") if req.as_object().is_some_and(|obj| obj.len() == 1) => {
+            client.list_windows()?
+        }
+        Some("focus_window") if req.as_object().is_some_and(|obj| obj.len() == 1) => {
+            client.focus_window()?
+        }
+        Some("select_window") if req.as_object().is_some_and(|obj| obj.len() == 2) => {
+            match req["xid"].as_u64().and_then(|v| u32::try_from(v).ok()) {
+                Some(xid) => client.select_window(xid)?,
+                None => json!({"ok":false,"error":"invalid_xid"}),
+            }
+        }
+        Some(op @ ("wait_for" | "wait_change" | "locate")) => {
+            let mut query = req.clone();
+            query.as_object_mut().unwrap().remove("op");
+            if op == "locate" {
+                client.locate(&query)?
+            } else if op == "wait_for" {
+                client.wait_for(&query)?
+            } else {
+                client.wait_change(&query)?
+            }
+        }
+        Some("observe") => {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let obs = client.observe()?;
+            let mut metadata = obs.metadata();
+            if req["image"] == true {
+                metadata["png_base64"] = json!(STANDARD.encode(obs.png()?));
+            }
+            metadata
+        }
+        Some("act_and_wait") => {
+            let mut query = req.clone();
+            let obj = query.as_object_mut().unwrap();
+            if obj.contains_key("control_id") {
+                return Ok(json!({"ok":false,"error":"invalid_arguments"}));
+            }
+            let id = obj.remove("id").unwrap_or_default();
+            let action = obj.remove("action").unwrap_or_default();
+            query["op"] = action;
+            query["control_id"] = id;
+            client.act_and_wait(&query)
+        }
+        Some("release") => client.release(),
+        Some(op @ ("invoke" | "set_text")) => {
+            if let (Some(frame), Some(id)) = (req["frame"].as_str(), req["id"].as_str()) {
+                client.act(frame, id, op, req["value"].as_str())?
+            } else {
+                json!({"ok":false,"error":"missing_frame_or_id"})
+            }
+        }
+        _ => json!({"ok":false,"error":"invalid_command"}),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn session(input: impl BufRead, mut run: impl FnMut(Value) -> io::Result<Value>) -> io::Result<()> {
+    for line in input.lines() {
+        let line = line?;
+        if line == "quit" {
+            break;
+        }
+        let req: Value = serde_json::from_str(&line).unwrap_or_default();
+        let result = run(req)?;
+        println!("{result}");
+        io::stdout().flush()?;
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    eprintln!("pilot-cli requires a native build");
+    std::process::exit(1)
+}

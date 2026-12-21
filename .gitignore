@@ -1,0 +1,18 @@
+/target
+
+__pycache__/
+
+/macos/build/
+
+# Local deployment, temporary build files and credentials
+/website/
+/assets/brand/DesktopPilot-concept.png
+.ruff_cache/
+.env
+.env.*
+*.pem
+*.p12
+*.key
+*.mobileprovision
+*.log
+.DS_Store

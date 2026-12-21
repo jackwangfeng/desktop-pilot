@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024" role="img" aria-labelledby="title">
+  <title id="title">DesktopPilot</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2=".72" y2="1">
+      <stop stop-color="#0876ff"/>
+      <stop offset=".52" stop-color="#0047ee"/>
+      <stop offset="1" stop-color="#0030d2"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="122" height="122" rx="28" fill="url(#sky)"/>
+  <path fill="#28efc1" d="M30 63 53 76 30 94Q27.6 94 28 91Z"/>
+  <path fill="#fff" d="M21 50 107 28.6Q111.2 27.8 109.7 31.6L73 103Q72.2 105 70.3 105H66Q64.8 105 64.8 103.8V97.5Q64.8 96.6 63.9 96.6H57.5Q56.4 96.6 56.4 95.5V88.4Q56.4 87.3 55.2 87.4Q46 88.2 30 94L29.4 93.8 105.6 31.8 39.9 69.7 18.8 58.4C14.6 56.3 16.5 51.2 21 50Z"/>
+</svg>

@@ -1,0 +1,8 @@
+{
+  "timeout_ms": 9000,
+  "actions": [
+    {"op":"wait_window","title":"Pilot Demo","timeout_ms":1500},
+    {"op":"click","x":240,"y":223,"button":"left"},
+    {"op":"wait_closed","timeout_ms":6500}
+  ]
+}

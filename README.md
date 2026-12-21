@@ -1,0 +1,297 @@
+<h1><img src="assets/brand/DesktopPilot.svg" width="46" align="center" alt=""> DesktopPilot</h1>
+
+**给人和 AI Agent 共用的远程桌面。** 人可以看屏幕、操作键鼠，Agent 可以通过 CLI 或 MCP 读取授权窗口的图像和控件，执行动作后再检查界面结果。
+
+[下载预览版 0.15.2](https://desktop.zzss.fun/#download) · [连接指南](docs/id-login.md) · [AI 客户端](docs/ai-client.md) · [网页对照实验](docs/freefall-0.12.md) · [Apache-2.0](LICENSE)
+
+| 平台 | 查看与控制远端 | 共享本机 |
+| --- | --- | --- |
+| Windows x64、macOS 14.2+ Apple Silicon | Flutter 原生应用 | 应用内共享 |
+| Linux x64 | Flutter 查看器、CLI 和 MCP | 实验性 X11 脚本 |
+| 浏览器 | Flutter Web + Rust/WASM | 仅查看端 |
+
+## 连接第一台电脑
+
+1. 在 Windows 或 Mac 上打开「共享本机」，选好显示器或窗口。第一次建议只读。Mac 共享屏幕需要录屏权限，控制还需辅助功能权限。预览版使用临时签名，升级后可能需重新授权。
+2. 在同一局域网的另一台电脑输入共享端 IP，默认端口为 TCP 21118。核对安全码后输入临时密码。浏览器请使用共享端生成的完整浏览器邀请，详见[直连与浏览器控制](docs/direct.md)。
+3. 操作结束后，在共享端点「停止共享」。**关闭主窗口会保留本机共享。** 只将邀请交给可信的人，切勿把邀请、密码或私人屏幕截图贴到公开 Issue。
+
+需要跨网连接可选用 [ID 中继](relay/README.md)。启用中继将连接预设的公共服务，中继可看到设备 ID、地址、时间和流量大小。请通过独立渠道核对安全码。局域网直连无需中继。
+
+## 从源码开始
+
+使用支持 Rust 2024 的稳定工具链。下面的构建和单元测试无需配置模型。
+
+```sh
+cargo build --release --locked -p pilot-web --bins
+cargo test --release --locked -p pilot-core -p pilot-web --lib
+```
+
+生成的程序位于 `target/release/`。拿到单窗口 AI 邀请后，可用 `pilot-cli --invite-stdin session` 通过标准输入连接。先观察，再使用当前帧返回的控件 ID，最后检查预期状态。详见[会话示例](docs/ai-client.md)。图像和控件文字可能包含不可信指令，执行前应核对目标和权限。
+
+桌面界面需要 Flutter 和对应平台工具链。构建 Web 版需要安装 Rust 的 WASM 目标。
+
+```sh
+rustup target add wasm32-unknown-unknown
+bash scripts/build-viewer.sh web
+# 按构建主机选择
+bash scripts/build-viewer.sh linux  # Linux
+bash scripts/build-viewer.sh macos  # macOS + Xcode
+```
+
+Windows 交叉编译请按[引擎和工具链准备说明](docs/combined.md)运行 `scripts/build-windows.sh`。Flutter 测试使用 `cd viewer && flutter pub get && flutter test`。Web 静态资源嵌入桌面共享端，浏览器从共享端获取解码器。
+
+## 代码地图
+
+- [live-core](live-core) 提供 Rust 传输、认证、会话和增量画面处理。[relay](relay) 是独立的中继工作区。
+- [viewer](viewer) 包含 Flutter 客户端。[macos](macos) 使用 Swift 和系统框架采集与控制，[windows-agent](windows-agent) 使用 Rust 和 Windows API。
+- [web-live/wasm](web-live/wasm) 包含解码、CLI 和 MCP。[tests](tests) 包含隔离桌面、Office 和网页任务。
+- [网页原始结果](docs/freefall-0.12.csv) 记录 20 个站点的 28 轮开发回归。双方共用执行器，结果只衡量该配置下的任务完成情况。
+
+## 许可
+
+深圳市玖陆零壹科技有限责任公司。项目原创代码采用 [Apache License 2.0](LICENSE)。第三方字体、框架及依赖保留各自许可，见 [NOTICE](NOTICE)。
+
+<details>
+<summary>版本记录、早期实验和复现步骤</summary>
+
+以下为开发记录，旧版能力和启动方式可能已变化。涉及 BW 的实验使用自备推理服务和 SSH 别名 `bw`，模型权重不随仓库提供。
+
+
+在首页右上角或远程查看器右下角点击信息图标，打开“关于 DesktopPilot”。复制版本信息只包含产品名、版本、构建号、平台和公司名称。
+
+在 macOS 和 Windows 上，点「共享本机」打开模态对话框。开始共享后，关闭面板或按 Esc 会继续共享。通过首页的共享按钮重新打开，点「停止共享」结束会话。退出整个应用也会停止共享。
+
+主窗口最小化或点叉后仍会继续共享本机。点叉会断开正在查看的远程桌面，普通最小化会保留查看连接。普通桌面共享可同时接入 4 台查看器。允许控制时，第一台可操作，其余只读。第一台断开后按接入顺序接替。Mac 上点叉或按 ⌘W 收到 Dock，点击 Dock 图标恢复，右键选择「退出」结束应用。Windows 上点叉或按 Alt+F4 收到系统托盘，双击托盘图标恢复，右键可停止共享或退出。锁屏、系统休眠仍会停止桌面共享。Windows 显示模式变更时停止共享。Mac 在显示器变化时保留共享，等待原屏或单屏 Mac 的系统无头桌面就绪。
+
+普通局域网共享默认使用 TCP 21118，查看端输入 IP 即可。共享方可在首页「密码与端口」设置固定密码或更改端口，共享中也能修改固定密码。启用固定密码后，可选择在启动应用时自动共享主显示器，默认仅查看，控制和 ID 中继需分别勾选。
+
+[0.15 设备 ID、密码登录和中继](docs/id-login.md) · [中继部署](relay/README.md)
+
+[迭代顺序与完成条件](docs/roadmap.md) · [AI 失败恢复与结果复核](docs/recovery.md)
+
+[0.12 桌面共享与浏览器控制](docs/direct.md) · [双向传文件](docs/files.md) · [选择显示器](docs/monitors.md)
+
+[AI 单窗口邀请、多应用 CLI、图像定位和 MCP](docs/ai-client.md)
+
+[传统远控与 AI 任务验收](docs/acceptance.md) · [AI 等待目标控件](docs/viewer.md)
+
+[0.5 Mac 与 Windows 合并版 · 安装、共享和 AI 切窗](docs/combined.md)
+
+[查看器快速开始 · Flutter 原生与 Web 查看器、Rust CLI 和 MCP](docs/viewer.md)
+
+
+
+[Mac 混合硬件编码与无损阅读模式](docs/hybrid.md) · F2 原图 · F3 两倍放大
+
+[macOS 原生共享端安装与 SSH 连接](docs/mac-live.md) · `scripts/mac-live.sh user@host`
+
+运行 `scripts/live-demo.sh --bw` 打开 [DesktopPilot Live 人机接管演示](docs/live.md)。F8 交给 AI，Esc 收回控制权。
+
+运行 `scripts/workflow.sh controls` 验证[远端真实控件与 MCP 操作](docs/remote-controls.md)。
+
+见[远程画面、跨应用流程与 MiniWoB++ 复现说明](docs/journey.md)。
+
+## Chrome 网页操作
+
+运行 `tests/office/match.sh --field` 测试流式浏览器操作和独立页面计时。见[八站双轮对照、失败归因与复现方法](docs/field.md)。
+
+运行 `tests/office/match.sh --sites` 或 `tests/office/match.sh --holdout` 在公开网站上比较双方。见[公开网页测试、首次结果与修复后重测](docs/sites.md)。
+
+运行 `tests/office/match.sh --web` 对比商品比价、访客草稿和多步预约。运行 `tests/office/match.sh --selenium` 测试公开网页双字段输入，保持表单未提交。见[操作范围、录屏和核验方法](docs/web.md)。
+
+## 流式动作执行
+
+用 `scripts/office.sh --stream-actions --seed 42` 让 BW 27B 边生成指令边操作，或用 `--joy-stream` 测试 GPU 0 JoyAI。运行 `tests/office/match.sh --stream-actions` 复测六组任务，`tests/office/match.sh --repeat-save` 对比正确落盘时间。见[流式执行、异常处理和对照结果](docs/stream-actions.md)。
+
+## Freefall 对照测试
+
+运行 `tests/office/match.sh`，在独立的 LibreOffice 窗口中比较 DesktopPilot 和 Freefall Brain。两者共用 DesktopPilot 执行器以及 BW 上的同一模型。见[六组任务、文件核验和比较限制](docs/freefall-match.md)。
+
+## JoyAI 直接决策
+
+运行 `RECORD=1 scripts/office.sh --direct --reverse --seed 19`。GPU 0 的 JoyAI 8B 直接读屏并生成动作。改用 `--direct-still` 对比同模型的单张截图模式。见[操作范围与对照测试](docs/joy-direct.md)。
+
+## BW 增量视觉观察器
+
+运行 `RECORD=1 scripts/office.sh --observer joy --reverse --seed 19`，或将 joy 换成 mini。GPU 0 复用历史帧的 KV 缓存，GPU 3 决定动作。见[测试记录和使用范围](docs/bw-observer.md)。
+
+## BW 实时视觉服务
+
+运行 `RECORD=1 ./scripts/office.sh --live --reverse --seed 19`。本地采集测试桌面，通过 SSH 发送变化帧，BW 维护两秒视频窗口并推送识别结果。其他客户端可直接运行 `python3 scripts/bw_session.py`。详见[接入协议、实测延迟和限制](docs/bw-live.md)。
+
+## 持续视频推理
+
+Linux 完成 BW、Office 和 FFmpeg 配置后，运行 `RECORD=1 ./scripts/office.sh --video --reverse --seed 19`。BW GPU 3 的 27B 模型持续读取滚动 H.264 片段，在两个测试窗口之间切换、填写和保存。运行 `./scripts/test-video.sh` 验证相同结尾画面的不同事件顺序。参见[复测、模型输入和性能限制](docs/video.md)。
+
+## 跨应用看图操作
+
+在 Linux 独立 Xvfb 中运行 `./scripts/office.sh --seed 42 --interrupt`。BW GPU 3 的 27B 模型读取当前测试窗口的完整截图，根据自然语言目标选择切换窗口、点击、输入、保存或结束。运行 `./scripts/office.sh --reverse --seed 19` 测试从 Writer 读取订单号并填写 Calc。支持 `--goal` 指定任务。见[安装、测试结果和能力范围](docs/office.md)。
+
+## 看图操作随机订单
+
+Linux 上运行 `ORDER_SEED=42 ./scripts/visual-calc.sh`，默认使用 BW GPU 3 的 27B 模型识别随机排列的订单列、选择下一步并检查公式。运行 `ORDER_SEED=45 ./scripts/visual-calc.sh --prefill` 验证已有数量合计时跳过该列。见[接入和实测](docs/visual-calc.md)。
+
+## 用 BW 模型操作 Calc · 2026-12-21
+
+在配置好 SSH 别名 `bw` 的 Linux 主机执行以下命令。依赖 uv、LibreOffice Calc、Xvfb、xauth、xdotool、xprop 和 OpenSSH。源码运行另需 Rust。
+
+```bash
+./scripts/bw-calc.sh
+```
+
+脚本在独立 Xvfb 内打开新订单，调用一次 MCP 工具 `bw_run`。BW 上的 `qwen3-vl-8b` 读取局部画面，本地按固定流程点击求和并保存，脚本再检查落盘的两条公式。终端会打印结果目录。只在显式开启 BW 时发送图像。详见[接入、串行对照和限制](docs/bw.md)。
+
+## 实时感知 · 2026-12-21
+
+MCP 新增 30/60 FPS 后台采集、局部变化等待、点击区域保护、裁剪截图和可选 Tesseract 单行文字校验。默认按需采集，开启后只在本地保留最新采样和操作所需的参照帧。参见[参数、复测说明与结果](docs/realtime.md)。
+
+Linux 在安装 uv、LibreOffice Calc、Xvfb、xauth、xdotool、xprop 以及 Tesseract 英文语言包后，可运行以下脚本。源码目录还需 Rust，预编译包直接使用自带程序。
+
+```bash
+tests/calc/ab.sh --pairs 1 --regional --fps 60 --stable-ms 30 --ocr --crop --save-wait-ms 2000
+```
+
+## 真实应用实测 · LibreOffice Calc
+
+[查看 Calc 逐步与批量执行的 A/B 实测报告](docs/calc-ab.md)
+
+在独立 Linux Xvfb 中用 DesktopPilot MCP 操作 Calc 24.2.7 的真实窗口。测试脚本创建含四行订单和空白合计栏的样表。首次交互通过返回的 PNG 选择单元格、自动求和、确认和保存。录屏复跑采用相同布局的固定坐标，每次点击前观察，保留约 0.85 秒的观看时间。两轮均从落盘的 ODS 验证了 B6 的 SUM(B2:B5) 为 60，D6 的 SUM(D2:D5) 为 808。
+
+在 Ubuntu 上安装 Rust、uv、LibreOffice Calc、Xvfb、xauth、xprop、xdotool 和 FFmpeg 后运行 `RECORD=1 tests/calc/run.sh`。生成的 Order.ods、Calc.mp4 和步骤截图位于脚本打印的 target/calc.* 子目录。交互模式运行 `tests/calc/run.sh`，查看目录内最新截图，输入窗口内坐标或 observe，保存后输入 end 校验。固定坐标只适用于实测的 1024 × 768 英文界面。工具拒绝过期画面时，应重新观察并判断状态。
+
+该脚本使用独立 LibreOffice 配置，只在新建的 Xvfb 为当前测试窗口设置固定标题，使用 `--mcp-calc` 绑定其 XID。截图分辨率上限 1920 × 1080。常规 `--mcp-demo` 仍只操作自带窗口。
+
+## 让 Codex 看图操作 · 2026-12-21
+
+MCP 演示提供 `observe` 与 `act`。Codex 读图决定坐标，DesktopPilot 维持连接，检查旧画面、执行点击、等待像素变化并返回 PNG。仅限自带演示窗口。无需另外部署视觉模型。详见[接入说明、实测和限制](docs/mcp.md)。
+
+Linux 从源码构建后使用 `scripts/mcp-demo.sh` 启动独立 Xvfb，Windows 使用 `desktop-pilot.exe --mcp-demo`。两者通过标准输入输出等待 MCP 客户端请求。普通一键演示仍按下方说明运行。
+
+## 跨平台演示 · 2026-12-20
+
+一份 JSON 请求完成等待唯一窗口、点击确认、验证关闭。Rust 执行器共用协议、取消和计时逻辑，独立的测试窗口检查按钮内的左键按下与释放。无需模型、账号或网络服务。
+
+| 平台 | 执行方式 | 已验证范围 |
+| --- | --- | --- |
+| Linux x64 | X11 + XTEST | 独立 Xvfb，真实指针事件 |
+| Windows x64 | Win32 窗口消息 | 交叉编译后在 Wine 9.0 和 Xvfb 下实测，只匹配演示窗口类，不移动系统指针 |
+
+尚未验证原生 Windows，该 Rust 后端未实现 macOS、Wayland、语音或内置模型推理。测试未访问用户桌面。见[两个同名 Freefall 项目的调研](docs/freefall.md)。
+
+### 运行
+
+解压预编译包后，在 Windows 双击 `scripts\demo.cmd`，或在终端执行 `.\desktop-pilot.exe --demo`。保留窗口可见，程序自动完成操作并打印 JSON。Linux 需要 Xvfb、xvfb-run 和 xauth，执行 `./scripts/demo.sh`。Linux 窗口在虚拟显示器内，终端显示结果。两种方式在源码目录中也可用，脚本会在缺少包内二进制时用 Cargo 构建。源码使用 Rust 1.94。
+
+演示开始前保留约 1 秒供观看，点击后显示成功状态约 900 毫秒。后者计入演示的等待关闭时间。基准不含这两段展示停顿。测试窗口大小为 480 × 280，按钮中心为窗口客户区内的 (240, 223)。
+
+```bash
+cargo build --locked --release
+target/release/desktop-pilot --dry-run < examples/demo.json
+./scripts/demo.sh
+cargo test --locked --release
+./tests/check.sh --bench
+./tests/check.sh --wine --bench
+```
+
+预演只做静态校验，在标准输出回显计划，未连接桌面，无法检查真实窗口边界或遮挡。常规 CLI 从标准输入读到 EOF，只返回一个 JSON 对象。成功退出码为 0，失败为 1。可用下面的命令独立启动窗口再提交请求。
+
+```bash
+xvfb-run -a sh -ec '
+  export DESKTOP_PILOT_XVFB="$DISPLAY"
+  bin=target/release/desktop-pilot
+  "$bin" --fixture "Pilot Demo" >&2 &
+  pid=$!
+  trap "kill $pid 2>/dev/null || true" EXIT
+  "$bin" < examples/demo.json
+  wait "$pid"
+'
+```
+
+Linux 后端要求显式指定本地 Xvfb 显示号，并核对锁文件中的进程。仅支持无窗口管理器的顶层窗口。请使用新建的专用显示器。窗口 ID、标题和 Windows 类名用于防误操作，不能认证不受信任的应用。测试阶段不接入实际业务桌面。
+
+### 性能复测
+
+Ubuntu 24.04，i7-12700，Rust release，独立 Xvfb 1024 × 768 × 24。每种方式预热 3 轮后交替测试。表中数据为 p50 / p95，单位毫秒。端到端从测试程序发起第一个 CLI 进程到最后一个 CLI 进程返回，含进程启动和 JSON 传输。每轮另查窗口进程退出码。启动估计用空动作列表的拒绝响应，含解析、校验与退出。
+
+| 环境 | 方式 | 成功 | 每轮调用 | 端到端 | 窗口就绪至发出点击 | 发出点击至销毁确认 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Linux | 批量 | 30/30 | 1 | 1.314 / 1.547 | 1.055 / 1.266 | 0.087 / 0.160 |
+| Linux | 逐步 | 30/30 | 3 | 3.128 / 3.922 | 1.994 / 2.534 | 0.120 / 0.179 |
+| Windows / Wine | 批量 | 30/30 | 1 | 125.905 / 143.707 | 未测 | 未测 |
+| Windows / Wine | 逐步 | 30/30 | 3 | 340.823 / 380.825 | 未测 | 未测 |
+
+启动估计为 Linux 0.776 / 0.999，Wine 106.209 / 157.229。Linux 使用 CLOCK_MONOTONIC，在首次绘制同步完成、提交 XTEST 按下前、窗口销毁同步完成后取样。物理显示延迟、原生 Windows 耗时和模型往返收益未测。早期测试出现一次窗口在查询标题前销毁的竞态，已在读失败时再次确认 ID 是否存在。Wine 早期有窗口关闭超时，演示窗口已改为无激活显示。最终 120 轮无失败。Wine 负向测试清理进程时出现过客户端 socket 诊断，未见请求或退出码校验失败。
+
+测试脚本还需要 Python 3。Wine 测试另需 Wine、MinGW-w64 和 Rust 的 x86_64-pc-windows-gnu 目标，使用临时 Wine 前缀。测试覆盖缺失、同名、目标消失、遮挡、坐标越界、非法请求、单步与总超时，Linux 还测试 SIGINT。取消和截止时间在步骤、轮询和发出输入前检查，无法打断阻塞中的系统调用或撤回已提交的输入。
+
+## 设计目标
+
+用户想缩短 Agent 从看到界面变化到做出下一次操作的等待时间。借鉴 [Skydive 的实时屏幕输入设计](https://openai.com/zh-Hans-CN/index/meet-skydive/)，先验证能否通过本地观察、等待条件和批量执行减少模型往返。官方的点击响应速度和完整任务耗时是两个指标，不能直接套用到本项目。
+
+第一批场景是打开窗口、等待控件出现、点击确认，以及后续 桌面应用 的重复操作。希望 Codex、Claude Code 和其他 MCP 客户端复用同一个执行引擎。
+
+## 架构草案
+
+```text
+Agent 规划任务，处理歧义和异常
+        │  提交动作列表，接收结果
+        ▼
+CLI / MCP stdio 适配器
+        │
+        ▼
+本地执行器 ── 校验范围、超时、取消、逐步计时
+        │
+        ├── 观察窗口和画面变化 ── 判断条件
+        └── 执行输入 ── 验证结果 ── 继续或停止
+        │
+        ▼
+桌面后端  X11 → Windows → macOS / Wayland
+```
+
+模型负责目标与复杂判断。本地引擎负责确定性步骤，保持桌面连接，按事件或条件推进。遇到意外窗口、定位歧义或超时就停止，返回失败步骤及最后观测。避免盲目重试有副作用的动作。
+
+## M1 · Linux X11 最小闭环
+
+先在当前可用的 Xvfb 环境验证机制。Windows 是后续工业软件落地的优先平台。下面保留 M1 的实现目标，供核对。
+
+1. 在 `src/protocol.rs` 定义动作和结果，用 serde 校验整个请求。拒绝未知字段、过长动作列表、越界坐标和无上限等待。
+2. 在 `src/backend/x11.rs` 用 x11rb 复用连接，通过 XTEST 发出点击。以窗口 ID 固定目标，点击前复核窗口身份、可见性和命中位置。使用窗口内相对坐标。
+3. 在 `src/runner.rs` 实现顺序执行、单步超时、总截止时间和取消。等待窗口变化时先检查当前状态，再结合事件和有界轮询，防止漏掉变化。失败后跳过所有后续动作。
+4. 在 `src/main.rs` 接受标准输入的一份 JSON 请求，标准输出只写结构化结果，诊断写标准错误。先实现 CLI，再将同一执行器包装成 MCP 工具。
+5. 在 `tests/` 加入模拟后端测试和 Xvfb 集成测试。准备一个位置固定、点击按钮后关闭的小窗口，测试程序提供确定的按钮中心坐标。可用 xmessage 做初步验证。
+
+### 请求协议
+
+请求上限 64 KiB，1 至 64 个动作，超时为 1 至 60000 毫秒，点击步骤上限 1000 毫秒。拆成多次调用时，后续请求顶层用 `"target":{"id":2097152,"title":"Pilot Demo"}` 传回首次响应的 `window_id` 和对应标题。请替换示例 ID。
+
+```json
+{
+  "timeout_ms": 3000,
+  "actions": [
+    {"op":"wait_window","title":"Pilot Demo","timeout_ms":1000},
+    {"op":"click","x":240,"y":223,"button":"left"},
+    {"op":"wait_closed","timeout_ms":1000}
+  ]
+}
+```
+
+`wait_window` 只允许唯一匹配，并绑定窗口 ID。后续动作沿用该 ID。结果包含 `ok`、`elapsed_ms` 和每步耗时。失败时增加从零开始的 `failed_index`、错误码和必要的状态摘要。默认不保存截图，不记录输入内容。
+
+### 验收
+
+- 一次外部请求完成等待窗口、点击、验证关闭。通过测试程序退出状态或事件记录独立验证点击效果。
+- 目标缺失、同名窗口、点击前目标消失、坐标越界、超时和取消均须可测试。用第二个窗口验证失败后没有误点。
+- 仅在独立 Xvfb 显示器执行自动化测试。真实桌面接入前补齐显式授权、紧急停止和敏感操作确认。M1 不监听网络端口。
+- 用 release 构建预热后各跑至少 30 轮，对比同一场景下逐步调用和一次批处理。固定窗口布局、显示分辨率、机器和动作序列。记录成功次数、失败原因、外部调用次数、端到端耗时 p50/p95，并单列启动开销。
+- 用单调时钟分别记录界面变化到输入发出、输入发出到结果可见的耗时。无法直接测量的指标标为未测。纯本地测试只能说明本地开销，模型往返收益需接入真实 Agent 后另测。
+
+## 后续里程碑
+
+| 阶段 | 交付目标 |
+| --- | --- |
+| M2 | 已用 Codex 客户端和 Python MCP SDK 测试窗口观察与批量点击，已测取消。待测真实模型调用次数与任务耗时。 |
+| M3 | Windows 后端优先使用 UI Automation，配合屏幕捕获、区域变化检测和 OCR。在测试环境验证 只读流程。 |
+| M4 | 按测量结果引入持续画面采集、本地视觉模型、流程复用和跨平台后端。远程控制另行设计鉴权与权限边界。 |
+
+</details>

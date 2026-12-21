@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+license = "Apache-2.0"
+name = "desktop-pilot-relay"
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+strip = true

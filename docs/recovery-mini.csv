@@ -1,0 +1,49 @@
+task,seed,engine,verified,raw,reward,elapsed_ms,status,goal,suite,checks,check_ms,actions
+click-button,31937,dp,1,1,0.9737,329,episode_ended,"Click on the ""previous"" button.",replay,0,0,1
+click-button,31937,ff,1,1,0.9502,1208,done,"Click on the ""previous"" button.",replay,0,0,2
+click-button,60251,dp,1,1,0.9742,336,episode_ended,"Click on the ""previous"" button.",replay,0,0,1
+click-button,60251,ff,1,1,0.9533,1152,done,"Click on the ""previous"" button.",replay,0,0,2
+click-link,31937,dp,1,1,0.9747,338,episode_ended,"Click on the link ""sed"".",replay,0,0,1
+click-link,31937,ff,1,1,0.9535,1691,done,"Click on the link ""sed"".",replay,0,0,2
+click-link,60251,dp,1,1,0.9742999999999999,325,episode_ended,"Click on the link ""porttitor"".",replay,0,0,1
+click-link,60251,ff,1,1,0.9534,2143,stopped,"Click on the link ""porttitor"".",replay,0,0,2
+click-button-sequence,31937,dp,1,1,0.9653,419,episode_ended,"Click button ONE, then click button TWO.",replay,0,0,2
+click-button-sequence,31937,ff,0,0,0,595,stopped,"Click button ONE, then click button TWO.",replay,0,0,1
+click-button-sequence,60251,dp,1,1,0.9649,434,episode_ended,"Click button ONE, then click button TWO.",replay,0,0,2
+click-button-sequence,60251,ff,0,0,0,648,stopped,"Click button ONE, then click button TWO.",replay,0,0,1
+enter-text,31937,dp,1,1,0.9566,500,episode_ended,"Enter ""Cierra"" into the text field and press Submit.",replay,0,0,2
+enter-text,31937,ff,0,0,0,598,stopped,"Enter ""Cierra"" into the text field and press Submit.",replay,0,0,0
+enter-text,60251,dp,1,1,0.9549,538,episode_ended,"Enter ""Bernardine"" into the text field and press Submit.",replay,0,0,2
+enter-text,60251,ff,0,0,0,592,stopped,"Enter ""Bernardine"" into the text field and press Submit.",replay,0,0,0
+click-checkboxes,31937,dp,1,1,0.9649,420,episode_ended,Select lKNdESx and click Submit.,replay,0,0,2
+click-checkboxes,31937,ff,0,0,0,505,stopped,Select lKNdESx and click Submit.,replay,0,0,0
+click-checkboxes,60251,dp,1,1,0.9465,620,episode_ended,"Select ALjsu1, a1wOdmG, fVZmOwt and click Submit.",replay,0,0,4
+click-checkboxes,60251,ff,0,0,0,523,stopped,"Select ALjsu1, a1wOdmG, fVZmOwt and click Submit.",replay,0,0,0
+search-engine,31937,dp,1,1,0.9432,1219,episode_ended,"Use the textbox to enter ""Truman"" and press ""Search"", then find and click the 9th search result.",replay,0,0,4
+search-engine,31937,ff,0,0,0,1435,stopped,"Use the textbox to enter ""Truman"" and press ""Search"", then find and click the 9th search result.",replay,0,0,3
+search-engine,60251,dp,1,1,0.9613,840,episode_ended,"Use the textbox to enter ""Vanda"" and press ""Search"", then find and click the 2nd search result.",replay,0,0,3
+search-engine,60251,ff,0,0,0,1479,stopped,"Use the textbox to enter ""Vanda"" and press ""Search"", then find and click the 2nd search result.",replay,0,0,3
+click-button,41879,dp,1,1,0.9728,346,episode_ended,"Click on the ""Cancel"" button.",novel,0,0,1
+click-button,41879,ff,1,1,0.9526,1465,done,"Click on the ""Cancel"" button.",novel,0,0,2
+click-button,73013,dp,1,1,0.9742,323,episode_ended,"Click on the ""okay"" button.",novel,0,0,1
+click-button,73013,ff,1,1,0.9532,1498,done,"Click on the ""okay"" button.",novel,0,0,2
+click-link,41879,dp,1,1,0.9747,323,episode_ended,"Click on the link ""placerat"".",novel,0,0,1
+click-link,41879,ff,1,1,0.9526,1495,done,"Click on the link ""placerat"".",novel,0,0,2
+click-link,73013,dp,1,1,0.9744,338,episode_ended,"Click on the link ""sit"".",novel,0,0,1
+click-link,73013,ff,1,1,0.9538,646,done,"Click on the link ""sit"".",novel,0,0,2
+click-button-sequence,41879,dp,1,1,0.9645,439,episode_ended,"Click button ONE, then click button TWO.",novel,0,0,2
+click-button-sequence,41879,ff,1,1,0.9237,1007,done,"Click button ONE, then click button TWO.",novel,0,0,3
+click-button-sequence,73013,dp,1,1,0.965,423,episode_ended,"Click button ONE, then click button TWO.",novel,0,0,2
+click-button-sequence,73013,ff,1,1,0.9457,737,done,"Click button ONE, then click button TWO.",novel,0,0,3
+enter-text,41879,dp,1,1,0.9546,523,episode_ended,"Enter ""Ignacio"" into the text field and press Submit.",novel,0,0,2
+enter-text,41879,ff,0,0,0,594,stopped,"Enter ""Ignacio"" into the text field and press Submit.",novel,0,0,0
+enter-text,73013,dp,1,1,0.9546,540,episode_ended,"Enter ""Chas"" into the text field and press Submit.",novel,0,0,2
+enter-text,73013,ff,0,0,0,602,stopped,"Enter ""Chas"" into the text field and press Submit.",novel,0,0,0
+click-checkboxes,41879,dp,1,1,0.9459,615,episode_ended,"Select Bj, IetjY4, vV and click Submit.",novel,0,0,4
+click-checkboxes,41879,ff,0,0,0,518,stopped,"Select Bj, IetjY4, vV and click Submit.",novel,0,0,0
+click-checkboxes,73013,dp,1,1,0.947,599,episode_ended,"Select ujKZz, DszN7, ogR and click Submit.",novel,0,0,4
+click-checkboxes,73013,ff,0,0,0,514,stopped,"Select ujKZz, DszN7, ogR and click Submit.",novel,0,0,0
+search-engine,41879,dp,1,1,0.94375,1201,episode_ended,"Use the textbox to enter ""Leonie"" and press ""Search"", then find and click the 9th search result.",novel,0,0,4
+search-engine,41879,ff,0,0,0,1488,stopped,"Use the textbox to enter ""Leonie"" and press ""Search"", then find and click the 9th search result.",novel,0,0,3
+search-engine,73013,dp,1,1,0.9441,1193,episode_ended,"Use the textbox to enter ""Karrie"" and press ""Search"", then find and click the 8th search result.",novel,0,0,4
+search-engine,73013,ff,0,0,0,2740,done,"Use the textbox to enter ""Karrie"" and press ""Search"", then find and click the 8th search result.",novel,0,0,4
