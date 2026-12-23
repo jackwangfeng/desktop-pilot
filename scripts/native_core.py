@@ -23,6 +23,7 @@ def _library():
         ("dp_new", [c.c_int32], ptr),
         ("dp_free", [ptr], None),
         ("dp_direct_start", [c.c_char_p, c.c_char_p], ptr),
+        ("dp_direct_start_ai_desktop", [c.c_char_p, c.c_char_p, c.c_int32], ptr),
         ("dp_direct_start_ai", [c.c_char_p, c.c_char_p, c.c_int32], ptr),
         ("dp_direct_active", [ptr], c.c_int32),
         ("dp_direct_uri", [ptr], ptr),
@@ -77,11 +78,12 @@ class Core:
         return result
 
 @contextmanager
-def direct_view(socket_path, bind, *, ai=False, writable=False):
+def direct_view(socket_path, bind, *, ai=False, writable=False, desktop=False):
     """Publish an explicitly selected window with a dedicated invitation."""
     lib = _library()
     args = str(socket_path).encode(), bind.encode()
-    listener = lib.dp_direct_start_ai(*args, writable) if ai else lib.dp_direct_start(*args)
+    start_ai = lib.dp_direct_start_ai_desktop if desktop else lib.dp_direct_start_ai
+    listener = start_ai(*args, writable) if ai else lib.dp_direct_start(*args)
     if not listener:
         raise ValueError("cannot start sharing on this private IPv4 interface")
     try:

@@ -44,3 +44,15 @@ bash scripts/test-mac-share.sh viewer/build/macos/Build/Products/Release/Desktop
 测试检查重复打开、取消、共享、收起后继续读取画面、重新管理、Esc 和显式停止。关闭面板保留当前会话，退出应用、紧急停止及既有安全停止条件仍会终止会话。
 
 运行 `bash scripts/test-mac-display.sh` 可单独验证最小化及 Dock 参数通知。测试使用内置窗口模拟会话，不更改真实显示器配置。
+
+### 升级前检查和免录屏回归
+
+在 macOS 构建时设置 `PILOT_MAC_UPGRADE_FROM="$HOME/Applications/DesktopPilot.app"`，打包脚本会验证新旧签名，并用已装程序的 designated requirement 检查候选包。也可以单独执行 `bash scripts/check-mac-upgrade.sh 旧程序.app 候选程序.app`。检查失败时保留原程序。通过检查只说明签名要求匹配，系统仍可能要求授权。临时签名迁移到固定签名时应预留一次人工授权。
+
+在 macOS 或 Windows Git Bash 运行 `bash scripts/bench-preview.sh > preview.csv`。脚本使用合成的 1920 × 1080 高熵 RGB，经过真实编码、直连消息过滤、JSON 序列化、解码和逐像素检查，不启动共享或读取屏幕。每种场景交替测试 HD5 和 HD6 各七轮。测试直接设置预览计时器以消除调度抖动。输出记录重复帧与修复帧的包大小、编码及序列化耗时、解码及 RGBA 复制耗时。结果不含采集、网络、等待预览结束和显示器刷新。
+
+### 拖拽安装包
+
+在 Mac 上执行 `bash scripts/build-viewer.sh dmg`，完成构建后生成 `target/DesktopPilot-macOS-<架构>-<版本>.dmg`。如果已有签名的 DesktopPilot.app，执行 `bash scripts/package-macos.sh /path/to/DesktopPilot.app` 可以单独打包。脚本在临时 Python 虚拟环境安装锁定版本和哈希的依赖，离线构建可设置 `PIP_NO_INDEX=1` 和 `PIP_FIND_LINKS` 指向包含这些 wheel 的目录。打包后自动只读挂载，校验应用签名、主程序和「应用程序」快捷方式。该步骤不包含 Apple 公证。
+
+双击 DMG，把 DesktopPilot 拖到右侧「应用程序」文件夹。升级前请先从 Dock 退出旧版，替换后从「应用程序」打开，再推出安装磁盘。退出会中断本机正在提供的远程共享。

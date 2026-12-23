@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:isolate';
-import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'pilot_theme.dart';
 import 'package:flutter/services.dart';
 import 'local_request.dart';
 import 'password_login.dart';
@@ -13,6 +14,7 @@ class ShareSettings extends StatefulWidget {
   const ShareSettings({
     super.key,
     required this.port,
+    this.autoPort = true,
     required this.fixed,
     this.active = false,
     this.ips = const [],
@@ -20,6 +22,7 @@ class ShareSettings extends StatefulWidget {
     this.save = saveShareSettings,
   });
   final int port;
+  final bool autoPort;
   final bool active;
   final List<String> ips;
   final Map<String, dynamic>? startup;
@@ -33,9 +36,11 @@ class _ShareSettingsState extends State<ShareSettings> {
   late final port = TextEditingController(text: widget.port.toString());
   final password = TextEditingController();
   final repeat = TextEditingController();
+  late bool autoPort = widget.autoPort;
   late bool enabled = widget.fixed;
   late bool auto = widget.startup != null;
   late bool control = widget.startup?['control'] == true;
+  late bool lockControl = widget.startup?['lockControl'] == true;
   late bool copyOut = widget.startup?['copyOut'] == true;
   late bool relay = widget.startup?['relay'] == true;
   late String? ip = widget.startup?['ip'] ?? widget.ips.firstOrNull;
@@ -83,12 +88,14 @@ class _ShareSettingsState extends State<ShareSettings> {
     try {
       final result = await widget.save({
         'port': number,
+        'autoPort': autoPort,
         if (auto || widget.startup != null)
           'startup': auto
               ? {
                   'ip': ip,
                   'control': control,
                   'relay': relay,
+                  if (control && lockControl) 'lockControl': true,
                   if (control && copyOut) 'copyOut': true,
                 }
               : null,
@@ -120,7 +127,7 @@ class _ShareSettingsState extends State<ShareSettings> {
       enableIMEPersonalizedLearning: false,
       decoration: InputDecoration(
         labelText: label,
-        border: const OutlineInputBorder(),
+        prefixIcon: const Icon(Icons.lock_outline, size: 19),
       ),
     ),
   );
@@ -128,148 +135,205 @@ class _ShareSettingsState extends State<ShareSettings> {
   Widget build(BuildContext context) => PopScope(
     canPop: !busy,
     child: AlertDialog(
-      title: const Text('密码与端口'),
-      scrollable: true,
-      content: SizedBox(
-        width: 400,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SizedBox(height: 6),
-            TextField(
-              controller: port,
-              enabled: !busy && !widget.active,
-              keyboardType: TextInputType.number,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(5),
-              ],
-              decoration: InputDecoration(
-                labelText: '直连端口',
-                border: const OutlineInputBorder(),
-                suffixIcon: TextButton(
-                  onPressed: busy || widget.active
-                      ? null
-                      : () => port.text = '$defaultDirectPort',
-                  child: const Text('恢复默认'),
+      title: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const PilotTitle(Icons.lock_outline, '密码与端口'),
+          if (error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  error!,
+                  style: pilotNote.copyWith(color: PilotColors.danger),
                 ),
               ),
             ),
-            const SizedBox(height: 8),
-            Text(
-              widget.active
-                  ? '共享中可修改密码，新密码对后续登录生效。修改端口请先停止共享。'
-                  : '使用默认端口 $defaultDirectPort 时，对方只需输入本机 IP。',
-            ),
-            const Divider(height: 28),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('固定密码'),
-              value: enabled,
-              onChanged: busy
-                  ? null
-                  : (v) => setState(() {
-                      enabled = v;
-                      if (!v) {
-                        auto = false;
-                        control = false;
-                        copyOut = false;
-                        relay = false;
-                      }
-                      password.clear();
-                      repeat.clear();
-                      error = null;
-                    }),
-            ),
-            Text(
-              enabled
-                  ? '每次开启普通局域网共享后，都能使用固定密码登录。临时密码仍可用。'
-                  : widget.fixed
-                  ? '保存后将删除固定密码并关闭启动时自动共享。'
-                  : '仅在主动共享时接受临时密码或邀请链接。',
-            ),
-            if (enabled) ...[
-              _field(
-                password,
-                widget.fixed ? '新密码（留空保留原密码）' : '设置密码（至少 12 个字符）',
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: SizedBox(
+          width: 448,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const PilotSection('局域网直连'),
+              SegmentedButton<bool>(
+                expandedInsets: EdgeInsets.zero,
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(value: true, label: Text('自动选端口')),
+                  ButtonSegment(value: false, label: Text('指定端口')),
+                ],
+                selected: {autoPort},
+                onSelectionChanged: busy || widget.active
+                    ? null
+                    : (values) => setState(() {
+                        autoPort = values.single;
+                        if (autoPort) port.text = widget.port.toString();
+                        error = null;
+                      }),
               ),
-              _field(repeat, '确认密码'),
+              const SizedBox(height: 14),
+              TextField(
+                controller: port,
+                style: const TextStyle(color: PilotColors.ink),
+                enabled: !busy && !widget.active && !autoPort,
+                keyboardType: TextInputType.number,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(5),
+                ],
+                decoration: InputDecoration(
+                  labelText: autoPort && !widget.active ? '首选端口' : '直连端口',
+                  prefixIcon: const Icon(Icons.lan_outlined, size: 19),
+                  suffixIcon: autoPort
+                      ? null
+                      : TextButton(
+                          onPressed: busy || widget.active
+                              ? null
+                              : () => port.text = '$defaultDirectPort',
+                          child: const Text('恢复默认'),
+                        ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                style: pilotNote,
+                widget.active
+                    ? '共享中可修改密码，新密码对后续登录生效。修改端口请先停止共享。'
+                    : autoPort
+                    ? '端口被占用时自动更换并记住新端口。请复制首页的完整地址。'
+                    : '指定端口被占用时会提示。使用默认端口 $defaultDirectPort 时，对方只需输入本机 IP。',
+              ),
+              const Divider(height: 28),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('启动 DesktopPilot 时自动共享主显示器'),
-                value: auto,
+                title: const Text('固定密码'),
+                value: enabled,
                 onChanged: busy
                     ? null
                     : (v) => setState(() {
-                        auto = v;
+                        enabled = v;
                         if (!v) {
+                          auto = false;
                           control = false;
                           copyOut = false;
+                          lockControl = false;
                           relay = false;
                         }
+                        password.clear();
+                        repeat.clear();
+                        error = null;
                       }),
               ),
-              if (auto) ...[
-                const Text(
-                  '每次打开应用都会共享当时的主屏幕，包括通知。仅在所选 IP 可用时启动，不共享声音。停止本次共享不会取消此设置。',
+              Text(
+                style: pilotNote,
+                enabled
+                    ? '每次开启普通局域网共享后，都能使用固定密码登录。临时密码仍可用。'
+                    : widget.fixed
+                    ? '保存后将删除固定密码并关闭启动时自动共享。'
+                    : '仅在主动共享时接受临时密码或邀请链接。',
+              ),
+              if (enabled) ...[
+                _field(
+                  password,
+                  widget.fixed ? '新密码（留空保留原密码）' : '设置密码（至少 12 个字符）',
                 ),
-                DropdownButtonFormField<String>(
-                  initialValue: widget.ips.contains(ip) ? ip : null,
-                  decoration: const InputDecoration(labelText: '局域网地址'),
-                  hint: const Text('请选择可用地址'),
-                  items: [
-                    for (final addr in widget.ips)
-                      DropdownMenuItem(value: addr, child: Text(addr)),
-                  ],
-                  onChanged: busy ? null : (v) => setState(() => ip = v),
-                ),
-                CheckboxListTile(
+                _field(repeat, '确认密码'),
+                const Divider(height: 24),
+                SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('自动允许远程控制'),
-                  subtitle: const Text('登录者可以操作键鼠、访问文件和运行程序。'),
-                  value: control,
+                  title: const Text('启动 DesktopPilot 时自动共享主显示器'),
+                  value: auto,
                   onChanged: busy
                       ? null
                       : (v) => setState(() {
-                          control = v == true;
-                          if (!control) copyOut = false;
+                          auto = v;
+                          if (!v) {
+                            control = false;
+                            copyOut = false;
+                            lockControl = false;
+                            relay = false;
+                          }
                         }),
                 ),
-                if (control && Platform.isMacOS)
+                if (auto) ...[
+                  Text(
+                    style: pilotNote,
+                    defaultTargetPlatform == TargetPlatform.macOS
+                        ? '仅在所选 IP 可用时共享主屏幕（含通知，不含声音）。切换用户时暂停，返回原会话后自动恢复。手动停止后本次不再恢复。'
+                        : '在所选 IP 可用时共享主屏幕，包括通知，不含声音。解锁、唤醒或显示器变化后会自动恢复。手动停止后本次不再恢复。',
+                  ),
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: widget.ips.contains(ip) ? ip : null,
+                    decoration: const InputDecoration(labelText: '局域网地址'),
+                    hint: const Text('请选择可用地址'),
+                    items: [
+                      for (final addr in widget.ips)
+                        DropdownMenuItem(value: addr, child: Text(addr)),
+                    ],
+                    onChanged: busy ? null : (v) => setState(() => ip = v),
+                  ),
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('自动发送新复制的文本到控制端'),
-                    subtitle: const Text('控制端可接收 Mac 新复制的纯文本，可能包含密码和验证码。'),
-                    value: copyOut,
+                    title: const Text('自动允许远程控制'),
+                    subtitle: const Text('登录者可以操作键鼠、访问文件和运行程序。'),
+                    value: control,
                     onChanged: busy
                         ? null
-                        : (v) => setState(() => copyOut = v == true),
+                        : (v) => setState(() {
+                            control = v == true;
+                            if (!control) {
+                              copyOut = false;
+                              lockControl = false;
+                            }
+                          }),
                   ),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('自动开启 ID 中继'),
-                  subtitle: const Text('允许通过设备 ID 从其他网络连接。'),
-                  value: relay,
-                  onChanged: busy
-                      ? null
-                      : (v) => setState(() => relay = v == true),
-                ),
+                  if (control && defaultTargetPlatform == TargetPlatform.macOS)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('允许远程操作 Mac 锁屏'),
+                      subtitle: const Text(
+                        '下次自动共享时，已获控制权的原生客户端可尝试操作系统锁屏。仍需本人输入 Mac 密码。锁屏时暂停剪贴板。',
+                      ),
+                      value: lockControl,
+                      onChanged: busy
+                          ? null
+                          : (v) => setState(() => lockControl = v == true),
+                    ),
+                  if (control && defaultTargetPlatform == TargetPlatform.macOS)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('自动发送新复制的文本到控制端'),
+                      subtitle: const Text('控制端可接收 Mac 新复制的纯文本，可能包含密码和验证码。'),
+                      value: copyOut,
+                      onChanged: busy
+                          ? null
+                          : (v) => setState(() => copyOut = v == true),
+                    ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('自动开启 ID 中继'),
+                    subtitle: const Text('允许通过设备 ID 从其他网络连接。'),
+                    value: relay,
+                    onChanged: busy
+                        ? null
+                        : (v) => setState(() => relay = v == true),
+                  ),
+                ],
               ],
             ],
-            if (error != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Text(
-                  error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              ),
-          ],
+          ),
         ),
       ),
       actions: [
-        TextButton(
+        OutlinedButton(
           onPressed: busy ? null : () => Navigator.pop(context),
           child: const Text('取消'),
         ),
@@ -352,7 +416,7 @@ class _HostAccessState extends State<HostAccess> {
     padding: EdgeInsets.zero,
     visualDensity: VisualDensity.standard,
   );
-  static const hint = TextStyle(fontSize: 12, color: Color(0xff586b86));
+  static const hint = TextStyle(fontSize: 12, color: PilotColors.muted);
   static const strong = TextStyle(fontSize: 16, fontWeight: FontWeight.w600);
   Widget _value(String value) => Expanded(
     child: FittedBox(
@@ -386,7 +450,7 @@ class _HostAccessState extends State<HostAccess> {
               if (widget.fixed)
                 const Text(
                   '固定密码已启用',
-                  style: TextStyle(fontSize: 11, color: Color(0xff098469)),
+                  style: TextStyle(fontSize: 11, color: PilotColors.green),
                 ),
             ],
           ),
@@ -463,4 +527,33 @@ class _HostAccessState extends State<HostAccess> {
       ],
     );
   }
+}
+
+String shareFailure(Object error, int port) {
+  if (error is ArgumentError) return '无法加载共享组件，请完整解压同一版本的安装包。';
+  return switch (error is StateError ? error.message : '') {
+    'port_in_use' => 'TCP $port 已被占用。请在「密码与端口」更换端口或开启自动选端口。',
+    'port_denied' =>
+      '系统拒绝监听 TCP $port。该端口可能被 RustDesk 等程序独占或被系统保留。请更换端口或开启自动选端口。',
+    'invalid_bind' => '所选局域网地址不可用，请检查网络并重新选择本机地址。',
+    'bind_failed' => '无法监听本机网络地址，请检查网卡和「密码与端口」设置。',
+    'share_settings' => '无法读写共享设置，请检查用户配置目录的写入权限。',
+    'device_identity' =>
+      '无法读取设备身份，请检查 .desktop-pilot/host.identity 的权限，或恢复原文件。',
+    'shortcut_busy' => 'Ctrl+Alt+F10 正被其他程序使用，请释放该快捷键后重试。',
+    'display_changed' || 'dpi_unavailable' => '显示器配置已变化或缩放不可用，请重新选择显示器。',
+    'desktop_unavailable' => '当前桌面不可用，请登录并解锁桌面后重试。',
+    'protected_window' => '此窗口受系统保护，请选择其他窗口。',
+    'window_unresponsive' => '所选窗口没有响应，请等待应用恢复后重试。',
+    'unsupported_window_size' => '窗口尺寸不支持，请调整大小后重试。',
+    'window_changed' ||
+    'window_unavailable' ||
+    'invalid_window' ||
+    'window_not_listed' => '所选窗口已变化或不可用，请重新选择窗口。',
+    'capture_failed' => '无法采集画面，请检查显示器连接或重新选择可见窗口。',
+    'audio_unavailable' => '无法采集系统声音，请检查默认播放设备，或取消声音共享后重试。',
+    'clipboard_unavailable' => '剪贴板不可用，请取消剪贴板共享后重试。',
+    'not_sharing' => '共享已停止，请重新选择共享内容。',
+    _ => '无法启动共享，请重新选择显示器或窗口，关闭附加选项后重试。',
+  };
 }

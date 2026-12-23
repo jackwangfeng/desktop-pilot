@@ -1,3 +1,4 @@
+import 'display_modes.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
@@ -7,7 +8,11 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'client_raw.dart';
+import 'frame_window.dart';
+import 'motion_policy.dart';
 import 'cursor_native.dart';
+import 'texture_native.dart';
+import 'software_surface.dart';
 import 'password_login.dart';
 
 String endpoint =
@@ -108,7 +113,7 @@ String connectionError(Object e) {
   return '无法读取远端画面，请检查共享状态。';
 }
 
-const _maximum = 32 * 1024 * 1024;
+const _maximum = 40 * 1024 * 1024;
 const _timeout = Duration(seconds: 8);
 
 DynamicLibrary _library() {
@@ -125,7 +130,39 @@ DynamicLibrary _library() {
   return DynamicLibrary.open(executable.resolve(path).toFilePath());
 }
 
+// Keep fragmented TLS records until the synchronous decoder call. A full
+// frame can span hundreds of records: concatenating them into a Dart byte
+// array just to copy that array into Rust would double the wire-size copy.
+class _Packet {
+  final _parts = <Uint8List>[];
+  int length = 0;
+  void add(Uint8List bytes) {
+    if (bytes.isEmpty) return;
+    if (_parts.length >= 65536) {
+      throw const FormatException('too_many_fragments');
+    }
+    length += bytes.length;
+    _parts.add(bytes);
+  }
+
+  void copyInto(Uint8List dest) {
+    var offset = 0;
+    for (final bytes in _parts) {
+      dest.setRange(offset, offset + bytes.length, bytes);
+      offset += bytes.length;
+    }
+  }
+
+  Uint8List smallReply() {
+    if (_parts.length == 1) return _parts.first;
+    final bytes = Uint8List(length);
+    copyInto(bytes);
+    return bytes;
+  }
+}
+
 class _Rust {
+  String? inputLane;
   final _lib = _library();
   late final _prepare = _lib
       .lookupFunction<
@@ -135,6 +172,33 @@ class _Rust {
   late final _decode = _lib.lookupFunction<Uint32 Function(), int Function()>(
     'decode',
   );
+  late final _start = _lib
+      .lookupFunction<
+        Uint64 Function(Pointer<NativeFunction<Void Function()>>),
+        int Function(Pointer<NativeFunction<Void Function()>>)
+      >('decode_start');
+  late final _finish = _lib
+      .lookupFunction<Uint32 Function(Uint64), int Function(int)>(
+        'decode_finish',
+      );
+
+  Future<int> _backgroundDecode() async {
+    final done = Completer<void>();
+    final notify = NativeCallable<Void Function()>.listener(
+      () => done.complete(),
+    );
+    try {
+      final job = _start(notify.nativeFunction);
+      if (job == 0) throw StateError('decoder_busy');
+      await done.future;
+      final status = _finish(job);
+      if (status == 2) throw StateError('session_changed');
+      return status;
+    } finally {
+      notify.close();
+    }
+  }
+
   late final _metadata = _lib
       .lookupFunction<Pointer<Uint8> Function(), Pointer<Uint8> Function()>(
         'metadata',
@@ -146,6 +210,12 @@ class _Rust {
         'pixels',
       );
   final _cursor = CursorCache();
+  final _texture = DesktopTexture();
+  final _damage = SoftwareDamage();
+  final _partial =
+      Platform.environment['PILOT_PARTIAL_UPLOAD'] != '0' &&
+      (Platform.isWindows || Platform.isMacOS);
+  bool get usingTexture => _texture.active;
   late final _pcm = _lib
       .lookupFunction<Pointer<Uint8> Function(), Pointer<Uint8> Function()>(
         'pcm',
@@ -185,6 +255,9 @@ class _Rust {
     stopAudio();
     soundModes = false;
     _cursor.current = null;
+    inputLane = null;
+    _damage.reset();
+    _texture.close();
     _reset();
   }
 
@@ -192,19 +265,24 @@ class _Rust {
     'reset',
   );
 
-  DecodedFrame apply(Uint8List input, {required bool secure}) {
+  Future<DecodedFrame> apply(
+    _Packet input, {
+    required bool secure,
+    void Function(int, bool, bool, String)? onVerified,
+  }) async {
     final ptr = _prepare(input.length);
     if (ptr == nullptr) throw const FormatException('invalid_input');
-    ptr.asTypedList(input.length).setAll(0, input);
-    final ok = _decode();
+    input.copyInto(ptr.asTypedList(input.length));
+    // Skip worker scheduling for small, usually unchanged responses.
+    // Control sockets and pointer events keep running during costly frames.
+    final ok = (Platform.isWindows || Platform.isMacOS) && input.length >= 1024
+        ? await _backgroundDecode()
+        : _decode();
     final metadata = utf8.decode(_metadata().asTypedList(_metadataLength()));
     if (ok != 1) throw FormatException(metadata);
     final m = jsonDecode(metadata) as Map<String, dynamic>;
+    inputLane = secure ? m['inputLane'] as String? : null;
     final width = m['width'] as int, height = m['height'] as int;
-    // Copy before returning. The next FFI call can reallocate Rust's buffer.
-    final rgba = m['kind'] == 'same'
-        ? Uint8List(0)
-        : Uint8List.fromList(_pixels().asTypedList(width * height * 4));
     final hasPointer =
         secure &&
         m['desktop'] == true &&
@@ -222,8 +300,37 @@ class _Rust {
       final n = _pcmLength();
       if (n > 0) _play!(_pcm(), n);
     }
+    // Rust has checked both the base and digest. The next capture can
+    // overlap the texture upload without guessing a sequence number.
+    if (secure &&
+        m['desktop'] == true &&
+        m['kind'] != 'same' &&
+        (m['control'] != true || inputLane != null)) {
+      onVerified?.call(
+        m['seq'] as int,
+        m['displayModes'] != null,
+        m['control'] == true && m['copyOut'] == true,
+        m['kind'] as String,
+      );
+    }
+    final textureId = secure && m['desktop'] == true
+        ? _texture.present(
+            _pixels(),
+            width,
+            height,
+            m['kind'],
+            m['damage'] as List?,
+          )
+        : null;
+    final partial =
+        _partial && secure && m['desktop'] == true && textureId == null;
+    if (!partial) _damage.reset();
+    // The constructor snapshots the borrowed pixels before returning.
+    // Only the changed region needs packing on the software path.
     return DecodedFrame(
-      rgba,
+      textureId != null || m['kind'] == 'same'
+          ? Uint8List(0)
+          : _pixels().asTypedList(width * height * 4),
       width,
       height,
       m['seq'],
@@ -231,7 +338,15 @@ class _Rust {
       input.length,
       m['window']['title'],
       m['kind'],
+      region: partial
+          ? _damage.update(width, height, m['kind'], m['damage'] as List?)
+          : null,
+      textureId: textureId,
+      motionCopy: textureId == null
+          ? null
+          : (m['copyRect'] as List?)?.cast<int>(),
       audio: audio,
+      displayModes: secure ? DisplayModes.parse(m['displayModes']) : null,
       copyOut: secure && Platform.isWindows && m['copyOut'] == true,
       copied: secure && Platform.isWindows && m['copyOut'] == true
           ? m['copied'] as String?
@@ -249,6 +364,7 @@ class _Rust {
 }
 
 class PilotTransport {
+  (int, int)? stages;
   PilotTransport({this.timeout = _timeout});
   final Duration timeout;
   _Rust? _decoder;
@@ -257,8 +373,16 @@ class PilotTransport {
   HttpClient? _http;
   bool _closed = false;
   int? _controlSeq;
+  int quality = 0;
   bool followCopies = false;
   bool _offersCopies = false;
+  bool allowPrefetch = false;
+  int? _prefetchedBase;
+  bool _firstOfPair = false;
+  FrameWindow _frames = FrameWindow();
+  MotionPolicy _motion = MotionPolicy();
+  bool _avcDisabled = false;
+  bool get prefetched => _prefetchedBase != null;
 
   final String source = endpoint;
 
@@ -272,7 +396,29 @@ class PilotTransport {
     final task = await SecureSocket.startConnect(
       InternetAddress(address[1]!),
       int.parse(address[2]!),
-      supportedProtocols: const ['pilot-hd1'],
+      supportedProtocols: Platform.isWindows || Platform.isMacOS
+          ? [
+              if (Platform.environment['PILOT_PREVIEW'] != '0') ...[
+                if (Platform.isWindows &&
+                    Platform.environment['PILOT_H264'] == '1')
+                  'pilot-avc1',
+                if (Platform.environment['PILOT_PUSH'] != '0') ...[
+                  if (Platform.isWindows &&
+                      !_avcDisabled &&
+                      Platform.environment['PILOT_H264'] != '0')
+                    'pilot-avc2',
+                  'pilot-hd8',
+                  'pilot-hd7',
+                ],
+                'pilot-hd6',
+                'pilot-hd5',
+                'pilot-hd4',
+              ],
+              'pilot-hd3',
+              'pilot-hd2',
+              'pilot-hd1',
+            ]
+          : const ['pilot-hd1'],
       context: SecurityContext(withTrustedRoots: false),
       onBadCertificate: (cert) {
         mismatch = !matches(cert);
@@ -292,6 +438,7 @@ class PilotTransport {
         socket.destroy();
         throw StateError('tls_mismatch');
       }
+      socket.setOption(SocketOption.tcpNoDelay, true);
       return socket;
     } catch (_) {
       if (mismatch) throw StateError('tls_mismatch');
@@ -301,7 +448,7 @@ class PilotTransport {
     }
   }
 
-  Future<Uint8List> _stream(
+  Future<_Packet> _stream(
     String path,
     int? base,
     List<Map<String, Object>> events,
@@ -331,14 +478,50 @@ class PilotTransport {
     }
     final socket = _socket!;
     final chunks = _chunks!;
+    final pending = _prefetchedBase;
+    if (pending != null) {
+      if (pending != base || events.isNotEmpty) {
+        throw StateError('unexpected_prefetch');
+      }
+      _prefetchedBase = null;
+    } else {
+      _request(socket, base, events, tls, relay, tcp);
+      await socket.flush();
+    }
+    final packet = _Packet();
+    await _frames.read(chunks, _maximum, packet.add, firstOfPair: _firstOfPair);
+    return packet;
+  }
+
+  void _request(
+    Socket socket,
+    int? base,
+    List<Map<String, Object>> events,
+    RegExpMatch? tls,
+    RegExpMatch? relay,
+    Uri? tcp, {
+    bool burst = false,
+  }) {
+    final protocol = socket is SecureSocket && tls != null
+        ? socket.selectedProtocol
+        : null;
+    final preview =
+        base != null &&
+            events.isEmpty &&
+            (protocol == 'pilot-hd8' || protocol == 'pilot-avc2')
+        ? _motion.choice(supportsAvc: protocol == 'pilot-avc2')
+        : null;
     final body = jsonEncode({
-      'op': 'live',
+      'preview': ?preview,
+      'op': burst ? 'burst' : 'live',
       'base': base,
       if ((tls != null || relay != null) &&
           base != null &&
           _decoder?.soundModes == true)
         'sound': _decoder?._play == null ? 'mute' : 'delta',
       if (events.isNotEmpty) 'input': events,
+      if (quality != 0 && base != null && _socket is SecureSocket)
+        'quality': quality,
       if (followCopies &&
           _offersCopies &&
           base != null &&
@@ -354,12 +537,14 @@ class PilotTransport {
     final wire = utf8.encode('$body\n');
     if (wire.length > 4096) throw StateError('request_too_large');
     socket.add(wire);
-    await socket.flush();
-    final response = BytesBuilder(copy: false);
+  }
+
+  Future<_Packet> _reply(StreamIterator<Uint8List> chunks, int maximum) async {
+    final response = _Packet();
     while (await chunks.moveNext()) {
       final chunk = chunks.current;
       final end = chunk.indexOf(10);
-      if (response.length + chunk.length > _maximum + 1) {
+      if (response.length + chunk.length > maximum + 1) {
         throw const FormatException('input_too_large');
       }
       if (end < 0) {
@@ -369,13 +554,120 @@ class PilotTransport {
           throw const FormatException('unexpected_reply');
         }
         response.add(Uint8List.sublistView(chunk, 0, end));
-        return response.takeBytes();
+        return response;
       }
     }
     throw const SocketException('session_closed');
   }
 
-  Future<Uint8List> _post(List<int> body) async {
+  SecureSocket? _inputSocket;
+  StreamIterator<Uint8List>? _inputChunks;
+  String? _lane;
+  int _laneEpoch = 0;
+  bool _sending = false;
+  Completer<void>? _openingInput;
+  bool get independentInput => _lane != null;
+
+  void _setLane(String? next) {
+    if (_lane == next) return;
+    _laneEpoch++;
+    _inputSocket?.destroy();
+    _inputSocket = null;
+    _inputChunks = null;
+    _lane = next;
+  }
+
+  Future<void> sendInput(int base, List<Map<String, Object>> events) async {
+    final token = _lane;
+    final address = _tlsAddress.firstMatch(source);
+    if (_sending ||
+        token == null ||
+        address == null ||
+        _closed ||
+        events.isEmpty ||
+        events.length > 8 ||
+        events.any(
+          (e) =>
+              const {'clipRead', 'clipWrite', 'resolution'}.contains(e['kind']),
+        )) {
+      throw StateError('read_only');
+    }
+    final epoch = _laneEpoch;
+    _sending = true;
+    final opening = _inputSocket == null ? Completer<void>() : null;
+    _openingInput = opening;
+    try {
+      await _sendInput(
+        address,
+        epoch,
+        token,
+        base,
+        events,
+      ).timeout(const Duration(seconds: 3));
+    } catch (_) {
+      // Unknown delivery status. Never retry, including on the frame stream.
+      if (epoch == _laneEpoch) _setLane(null);
+      rethrow;
+    } finally {
+      _sending = false;
+      _openingInput = null;
+      opening?.complete();
+    }
+  }
+
+  Future<void> _sendInput(
+    RegExpMatch address,
+    int epoch,
+    String token,
+    int base,
+    List<Map<String, Object>> events,
+  ) async {
+    if (_inputSocket == null) {
+      final socket = await _tls(address, _generation);
+      if (_closed || epoch != _laneEpoch) {
+        socket.destroy();
+        throw StateError('closed');
+      }
+      _inputSocket = socket;
+      _inputChunks = StreamIterator<Uint8List>(socket);
+    }
+    final request = jsonEncode({
+      'op': 'input',
+      'token': token,
+      'base': base,
+      'input': events,
+    });
+    final wire = utf8.encode('$request\n');
+    if (wire.length > 4096) throw StateError('request_too_large');
+    final socket = _inputSocket!;
+    final chunks = _inputChunks!;
+    socket.add(wire);
+    await socket.flush();
+    final ack = jsonDecode(
+      utf8.decode((await _reply(chunks, 512)).smallReply()),
+    );
+    if (epoch == _laneEpoch && ack is Map) {
+      if (ack['ok'] == true && ack['inputOk'] == false) {
+        throw StateError('input_blocked');
+      }
+      if (ack['ok'] == false) {
+        throw StateError(switch (ack['error']) {
+          'expired_frame' => 'expired_frame',
+          'busy' => 'input_busy',
+          'read_only' || 'unauthorized' => 'read_only',
+          _ => 'input_rejected',
+        });
+      }
+    }
+    if (epoch != _laneEpoch ||
+        ack is! Map ||
+        ack['ok'] != true ||
+        ack['inputOk'] != true) {
+      throw StateError('input_rejected');
+    }
+  }
+
+  Future<_Packet> _post(List<int> body) async {
     final url = Uri.parse(source);
     if (url.scheme != 'http' ||
         url.host != '127.0.0.1' ||
@@ -396,20 +688,24 @@ class PilotTransport {
     if (reply.statusCode != 200) {
       throw HttpException('http_${reply.statusCode}');
     }
-    final out = BytesBuilder(copy: false);
+    final out = _Packet();
     await for (final part in reply) {
       if (out.length + part.length > _maximum) {
         throw const FormatException('input_too_large');
       }
-      out.add(part);
+      out.add(part is Uint8List ? part : Uint8List.fromList(part));
     }
-    return out.takeBytes();
+    return out;
   }
 
   Future<DecodedFrame> read(
     int? base, {
     List<Map<String, Object>> input = const [],
   }) async {
+    // Let a frame already in flight finish. Do not advance a second
+    // time while the very first input is still negotiating TLS.
+    final opening = _openingInput;
+    if (opening != null) await opening.future;
     final secure = _tlsAddress.hasMatch(source) || relayMatch(source) != null;
     if (input.isNotEmpty &&
         (!secure ||
@@ -420,6 +716,8 @@ class PilotTransport {
       throw StateError("read_only");
     }
     final events = input;
+    final paired = _firstOfPair;
+    final watch = Stopwatch()..start();
     _controlSeq = null;
     if (!validEndpoint(source)) throw StateError('invalid_endpoint');
     if (_closed) throw StateError("closed");
@@ -432,7 +730,7 @@ class PilotTransport {
       if (_closed) throw StateError('closed');
       // Small protocol errors have no frame. Report only known local labels.
       if (input.length <= 1024) {
-        final reply = jsonDecode(utf8.decode(input));
+        final reply = jsonDecode(utf8.decode(input.smallReply()));
         if (reply is Map && reply['ok'] == false) {
           throw StateError(switch (reply['error']) {
             'unauthorized' ||
@@ -447,13 +745,89 @@ class PilotTransport {
           });
         }
       }
+      final received = watch.elapsedMicroseconds;
+      stages = null;
+      _firstOfPair = false;
       final rust = _decoder ??= _Rust();
       if (base == null) rust.reset();
-      final frame = rust.apply(input, secure: secure);
+      final generation = _generation;
+      final frame = await rust.apply(
+        input,
+        secure: secure,
+        onVerified: (seq, hasModes, canFollow, kind) {
+          final decode = watch.elapsedMicroseconds - received;
+          if (kind != 'same') stages = (received, decode);
+          final socket = _socket;
+          final tls = _tlsAddress.firstMatch(source);
+          final protocol = socket is SecureSocket
+              ? socket.selectedProtocol
+              : null;
+          if (protocol == 'pilot-avc2' || protocol == 'pilot-hd8') {
+            _motion.observe(
+              kind,
+              input.length,
+              watch.elapsedMilliseconds,
+              supportsAvc: protocol == 'pilot-avc2',
+            );
+          }
+          final canBurst = _frames.canBurst(
+            input.length,
+            watch.elapsedMilliseconds,
+            decodeMs: decode ~/ 1000,
+            duplicate: kind == 'same',
+          );
+          if (paired ||
+              !(Platform.isWindows || Platform.isMacOS) ||
+              !allowPrefetch ||
+              (quality != 0 && !hasModes) ||
+              (followCopies && !canFollow) ||
+              _closed ||
+              generation != _generation ||
+              prefetched ||
+              _openingInput != null ||
+              base == null ||
+              events.isNotEmpty ||
+              input.length < 1024 ||
+              socket is! SecureSocket ||
+              tls == null) {
+            return;
+          }
+          // Drain both observations before issuing a command, even if the
+          // first came back unchanged or the UI disabled further prefetch.
+          // Software presentation may need another full-size snapshot.
+          // Never queue a second pushed reply behind that upload.
+          _firstOfPair =
+              rust.usingTexture &&
+              (protocol == 'pilot-hd7' ||
+                  protocol == 'pilot-hd8' ||
+                  protocol == 'pilot-avc2') &&
+              canBurst;
+          _request(socket, seq, const [], tls, null, null, burst: _firstOfPair);
+          _prefetchedBase = seq;
+        },
+      );
+      if (_closed || generation != _generation) {
+        (await frame.image)?.dispose();
+        throw StateError('session_changed');
+      }
+      if (paired) _prefetchedBase = frame.seq;
+      _setLane(
+        frame.control &&
+                frame.desktop &&
+                frame.instant &&
+                _tlsAddress.hasMatch(source)
+            ? rust.inputLane
+            : null,
+      );
       _offersCopies = frame.copyOut && frame.control && frame.desktop;
       if (frame.control) _controlSeq = frame.seq;
       return frame;
-    } catch (_) {
+    } catch (error) {
+      if (error is FormatException &&
+          _socket is SecureSocket &&
+          (_socket as SecureSocket).selectedProtocol == 'pilot-avc2') {
+        _avcDisabled = true;
+      }
       _disconnect();
       rethrow;
     }
@@ -463,6 +837,7 @@ class PilotTransport {
   void stopAudio() => _decoder?.stopAudio();
 
   void _disconnect() {
+    _setLane(null);
     _offersCopies = false;
     _generation++;
     _pending?.cancel();
@@ -470,11 +845,17 @@ class PilotTransport {
     _socket?.destroy();
     _socket = null;
     _chunks = null;
+    _frames = FrameWindow();
+    _motion = MotionPolicy();
+    _firstOfPair = false;
+    _prefetchedBase = null;
     _http?.close(force: true);
     _http = null;
   }
 
   void reset() {
+    if (prefetched) _disconnect();
+    _setLane(null);
     _controlSeq = null;
     _decoder?.reset();
   }

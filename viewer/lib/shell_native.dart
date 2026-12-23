@@ -8,9 +8,13 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:flutter/material.dart';
+import 'pilot_theme.dart';
 import 'client_native.dart';
 import 'access_dialog.dart';
 import 'share_settings.dart';
+import 'resident_share.dart';
+import 'pilot_update.dart';
+import 'share_setup.dart';
 import 'local_request.dart';
 import 'password_login.dart';
 export 'client_native.dart' show connectionError;
@@ -40,6 +44,7 @@ void toggleFullscreen() {
 }
 
 VoidCallback? onFirstFrame;
+bool Function(Object)? recoverLogin;
 VoidCallback? _replaceInvite;
 VoidCallback? get replaceInvite =>
     (endpoint.startsWith('pilot+tls://') || relayMatch(endpoint) != null)
@@ -84,15 +89,6 @@ class _Desktop extends StatefulWidget {
   State<_Desktop> createState() => _DesktopState();
 }
 
-enum _Scope {
-  window('单个窗口'),
-  windows('所有可见窗口'),
-  desktop('整个桌面');
-
-  const _Scope(this.label);
-  final String label;
-}
-
 class _DesktopState extends State<_Desktop> {
   static const _window = MethodChannel('desktop_pilot/window');
   NativeCallable<Void Function()>? _closeListener;
@@ -109,7 +105,7 @@ class _DesktopState extends State<_Desktop> {
   }
 
   String? sharing;
-  _Scope shareScope = _Scope.window;
+  ShareScope shareScope = ShareScope.window;
   String monitorLabel = '';
   bool shareWrite = false;
   bool shareAudio = false;
@@ -121,7 +117,7 @@ class _DesktopState extends State<_Desktop> {
       (shareAudio ? ' · 系统声音' : '') +
       (shareClipboard ? ' · 文本剪贴板' : '');
   bool get aiActive => sharing?.startsWith('pilot+ai://') == true;
-  bool get desktopActive => sharing != null && shareScope == _Scope.desktop;
+  bool get desktopActive => sharing != null && shareScope == ShareScope.desktop;
 
   bool macSharing = false;
   Timer? sharePoll;
@@ -191,6 +187,7 @@ class _DesktopState extends State<_Desktop> {
       barrierDismissible: false,
       builder: (_) => ShareSettings(
         port: current['port'],
+        autoPort: current['autoPort'] == true,
         fixed: current['fixed'] == true,
         active: active,
         startup: current['startup'],
@@ -205,6 +202,7 @@ class _DesktopState extends State<_Desktop> {
         preferences = next;
         accessInfo?['fixed'] = next['fixed'];
       });
+      if (next['startup'] == null || next['fixed'] != true) _cancelResident();
       _error('连接设置已保存');
     }
   }
@@ -237,7 +235,9 @@ class _DesktopState extends State<_Desktop> {
     try {
       final current = _issue(0xffffffff);
       final status = _relayStatus();
-      if (accessInfo?['fingerprint'] != current['fingerprint']) {
+      // The host certificate survives restarts. Temporary access does not.
+      if (accessInfo?['fingerprint'] != current['fingerprint'] ||
+          accessInfo?['shareId'] != current['shareId']) {
         _generate(status > 0 ? int.parse(deviceId!) : 0);
         return;
       }
@@ -275,11 +275,63 @@ class _DesktopState extends State<_Desktop> {
 
   bool get supportsSharing => Platform.isMacOS || Platform.isWindows;
 
-  void _observed() {
+  final _vault = CredentialStore.forPlatform();
+  Future<bool> _removeCredential(String host) async {
+    if (loginTarget(host) != host) return true;
+    try {
+      await _vault?.remove(host);
+      return true;
+    } catch (_) {
+      if (mounted) _error('未能删除 $host 的系统凭据，请在系统凭据库中检查 DesktopPilot。');
+      return false;
+    }
+  }
+
+  Future<void> _observed() async {
     if (connected &&
         (endpoint.startsWith('pilot+tls://') || relayMatch(endpoint) != null)) {
-      recent.remember(endpoint);
+      final session = _session;
+      final removed = recent.remember(endpoint, session: session);
+      if (removed != null) unawaited(_removeCredential(removed));
+      if (session != null && session.link == endpoint) {
+        try {
+          await _vault?.save(session);
+        } catch (_) {
+          if (!mounted) return;
+          _error(
+            session.remembered
+                ? '已连接，但系统未能保存密码。下次启动可能需要重新输入。'
+                : '已连接，但未能清除系统保存的密码。请删除设备记录后重试。',
+          );
+        }
+      }
     }
+  }
+
+  PasswordSession? _session;
+  bool _recoverLogin(Object error) {
+    final session = _session;
+    if (!mounted ||
+        !connected ||
+        session == null ||
+        session.link != endpoint ||
+        error is! StateError ||
+        (error.message != 'tls_mismatch' && error.message != 'unauthorized') ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return false;
+    }
+    final target = Connections.keyFor(endpoint);
+    if (target == null || loginTarget(target) != target) return false;
+    recent.expire(endpoint);
+    _disconnect();
+    address.text = target;
+    // Remove the old viewer and its input handlers before prompting.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !connected && address.text == target) {
+        _connect(previous: session);
+      }
+    });
+    return true;
   }
 
   bool connected = endpoint.isNotEmpty;
@@ -298,11 +350,16 @@ class _DesktopState extends State<_Desktop> {
       _closeListener!.keepIsolateAlive = false;
       _onClose(_closeListener!.nativeFunction);
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !connected) checkPilotUpdate(context, automatic: true);
+    });
     onFirstFrame = _observed;
+    recoverLogin = _recoverLogin;
     _replaceInvite = () {
       if (fullscreen.value) toggleFullscreen();
       setState(() {
-        recent.expire(relayMatch(endpoint)?[1] ?? Uri.parse(endpoint).host);
+        recent.expire(endpoint);
+        _session = null;
         connected = false;
         endpoint = '';
         expectedHost = null;
@@ -318,19 +375,25 @@ class _DesktopState extends State<_Desktop> {
           return;
         }
         final startup = preferences['startup'] as Map<String, dynamic>?;
-        if (startup != null) _share(startup: startup);
+        if (startup != null) {
+          _resident.arm();
+          _nativeResident(1);
+          _resident.retry(_restoreShare, immediate: true);
+        }
       });
     }
   }
 
   @override
   void dispose() {
+    _cancelResident();
     if (Platform.isMacOS) _window.setMethodCallHandler(null);
     if (_closeListener != null) {
       _onClose(nullptr);
       _closeListener!.close();
     }
     onFirstFrame = null;
+    recoverLogin = null;
     _replaceInvite = null;
     sharePoll?.cancel();
     fieldFocus.dispose();
@@ -339,7 +402,48 @@ class _DesktopState extends State<_Desktop> {
     super.dispose();
   }
 
-  void _stop() {
+  final _resident = ResidentShare();
+  int _nativeResident(int command) {
+    if (!Platform.isWindows) return 2;
+    final dll = DynamicLibrary.executable();
+    if (!dll.providesSymbol('pilot_resident')) return 0;
+    return dll.lookupFunction<Int32 Function(Int32), int Function(int)>(
+      'pilot_resident',
+    )(command);
+  }
+
+  void _cancelResident() {
+    if (!_resident.armed) return;
+    _resident.cancel();
+    _nativeResident(2);
+  }
+
+  bool _ready(int generation) {
+    if (!mounted || !_resident.current(generation)) return false;
+    final state = _nativeResident(0);
+    if (state == 0) _cancelResident();
+    return state == 2;
+  }
+
+  Future<bool> _restoreShare(int generation) async {
+    if (!_ready(generation) || loadingOptions) return false;
+    if (active) return true;
+    final cfg = _readPreferences();
+    final grant = cfg['startup'] as Map<String, dynamic>?;
+    if (grant == null || cfg['fixed'] != true) {
+      _cancelResident();
+      return false;
+    }
+    if (!(cfg['ips'] as List).contains(grant['ip'])) return false;
+    // The Mac host handles display sleep/wake internally. Do not repeatedly
+    // prompt for system permissions or restart a panel stopped by the user.
+    if (Platform.isMacOS) _cancelResident();
+    await _share(startup: grant, generation: generation);
+    return active;
+  }
+
+  void _stop({bool manual = true}) {
+    if (manual) _cancelResident();
     if (Platform.isMacOS) {
       _host.lookupFunction<Void Function(), void Function()>(
         'pilot_stop_share',
@@ -358,7 +462,7 @@ class _DesktopState extends State<_Desktop> {
     sharePoll = null;
     accessInfo = null;
     sharing = null;
-    shareScope = _Scope.window;
+    shareScope = ShareScope.window;
     monitorLabel = '';
     shareWrite = false;
     shareAudio = false;
@@ -380,7 +484,13 @@ class _DesktopState extends State<_Desktop> {
       if (panel != null && panel.isActive) {
         panel.navigator?.removeRoute(panel);
       }
-      _error('共享已停止，邀请链接已失效。');
+      if (_resident.armed && _nativeResident(0) != 0) {
+        _error('共享暂停，等待桌面恢复。可在托盘中停止自动恢复。');
+        _resident.retry(_restoreShare);
+      } else {
+        _cancelResident();
+        _error('共享已停止，邀请链接已失效。');
+      }
     });
   }
 
@@ -444,9 +554,11 @@ class _DesktopState extends State<_Desktop> {
     );
   }
 
-  Future<void> _share({Map<String, dynamic>? startup}) async {
+  Future<void> _share({Map<String, dynamic>? startup, int? generation}) async {
+    final automatic = startup != null;
     try {
-      final automatic = startup != null;
+      preferences = _readPreferences();
+      if (!automatic && !active && !loadingOptions) _cancelResident();
       final String? requested = startup?['ip'];
       if (automatic &&
           (active ||
@@ -460,13 +572,14 @@ class _DesktopState extends State<_Desktop> {
         if (automatic) {
           final start = _host
               .lookupFunction<
-                Int32 Function(Uint32, Int32, Int32),
-                int Function(int, int, int)
+                Int32 Function(Uint32, Int32, Int32, Int32),
+                int Function(int, int, int, int)
               >('pilot_start_primary');
           if (start(
                 _bind(requested!),
                 startup['control'] == true ? 1 : 0,
                 startup['copyOut'] == true ? 1 : 0,
+                startup['lockControl'] == true ? 1 : 0,
               ) !=
               1) {
             _error('自动共享失败，请检查录屏和控制权限、主显示器及端口。');
@@ -474,6 +587,7 @@ class _DesktopState extends State<_Desktop> {
           }
           setState(() {
             macSharing = true;
+            preferences = _readPreferences();
             macDirect = true;
           });
           _started(startup);
@@ -497,7 +611,7 @@ class _DesktopState extends State<_Desktop> {
             setState(() {
               macSharing = enabled;
               macDirect = direct;
-              if (!enabled) preferences = _readPreferences();
+              preferences = _readPreferences();
             });
           }
           _syncAccess();
@@ -514,8 +628,17 @@ class _DesktopState extends State<_Desktop> {
           if (mounted) setState(() => loadingOptions = false);
         }
         if (!mounted) return;
+        if (automatic) {
+          if (generation == null || !_ready(generation)) return;
+          final latest = _readPreferences();
+          if (latest['fixed'] != true ||
+              jsonEncode(latest['startup']) != jsonEncode(startup)) {
+            return;
+          }
+        }
         final (choices, ips, monitors) = options;
         if (choices.isEmpty && monitors.isEmpty) {
+          if (automatic) return;
           _error('未找到可共享的显示器或窗口。请检查桌面状态后重试。');
           return;
         }
@@ -527,9 +650,8 @@ class _DesktopState extends State<_Desktop> {
         }
 
         int monitor = monitors.indexWhere((m) => m['primary'] == true);
-        if (automatic &&
-            (monitor < 0 || !ips.contains(requested) || active || connected)) {
-          _error('未自动共享，请检查主显示器和局域网地址。');
+        if (automatic && (monitor < 0 || !ips.contains(requested) || active)) {
+          // Retry when the approved interface and primary screen return.
           return;
         }
         if (monitor < 0) monitor = 0;
@@ -537,248 +659,45 @@ class _DesktopState extends State<_Desktop> {
             monitors.isNotEmpty && (ips.isNotEmpty || choices.isEmpty);
         String? ip = preferDesktop ? ips.firstOrNull : null;
         int xid = choices.isEmpty ? 0 : choices.first['xid'];
-        var scope = preferDesktop ? _Scope.desktop : _Scope.window;
+        var scope = preferDesktop ? ShareScope.desktop : ShareScope.window;
         bool write = false;
         bool ai = false;
         bool audio = false;
         bool clipboard = false;
         if (automatic) {
           ip = requested;
-          scope = _Scope.desktop;
+          scope = ShareScope.desktop;
           write = startup['control'] == true;
         }
-        final ok =
-            automatic ||
-            (await showDialog<bool>(
-                  context: context,
-                  builder: (ctx) => StatefulBuilder(
-                    builder: (ctx, update) {
-                      final entire = scope == _Scope.desktop;
-                      return AlertDialog(
-                        title: const Text('共享本机'),
-                        content: SingleChildScrollView(
-                          child: SizedBox(
-                            width: 440,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                SegmentedButton<_Scope>(
-                                  expandedInsets: EdgeInsets.zero,
-                                  segments: [
-                                    ButtonSegment(
-                                      value: _Scope.window,
-                                      label: const Text('窗口'),
-                                      icon: const Icon(Icons.web_asset),
-                                      enabled: choices.isNotEmpty,
-                                    ),
-                                    ButtonSegment(
-                                      value: _Scope.desktop,
-                                      enabled: monitors.isNotEmpty,
-                                      label: const Text('桌面'),
-                                      icon: const Icon(
-                                        Icons.desktop_windows_outlined,
-                                      ),
-                                    ),
-                                  ],
-                                  selected: {
-                                    entire ? _Scope.desktop : _Scope.window,
-                                  },
-                                  onSelectionChanged: (v) => update(() {
-                                    scope = v.single;
-                                    ip = scope == _Scope.desktop
-                                        ? ip ?? ips.firstOrNull
-                                        : null;
-                                    write = false;
-                                    ai = false;
-                                    audio = false;
-                                    clipboard = false;
-                                  }),
-                                ),
-                                const SizedBox(height: 16),
-                                if (entire) ...[
-                                  DropdownButton<int>(
-                                    isExpanded: true,
-                                    value: monitor,
-                                    items: [
-                                      for (var i = 0; i < monitors.length; i++)
-                                        DropdownMenuItem(
-                                          value: i,
-                                          child: Text(
-                                            label(i),
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                    ],
-                                    onChanged: (v) => update(() {
-                                      monitor = v!;
-                                      write = false;
-                                      audio = false;
-                                      clipboard = false;
-                                    }),
-                                  ),
-                                  const Text(
-                                    '共享所选显示器的全部内容，包括通知和新打开的窗口。键盘跟随系统焦点，可能作用于其他屏幕。',
-                                  ),
-                                  const SizedBox(height: 8),
-                                  const Text(
-                                    stopHint,
-                                    style: TextStyle(color: Color(0xff75e4c9)),
-                                  ),
-                                ] else
-                                  DropdownButton<int>(
-                                    isExpanded: true,
-                                    value: xid,
-                                    items: [
-                                      for (final w in choices)
-                                        DropdownMenuItem<int>(
-                                          value: w['xid'],
-                                          child: Text(
-                                            "${w['title']}  #${w['xid']}",
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                    ],
-                                    onChanged: (v) => update(() {
-                                      xid = v!;
-                                      ai = false;
-                                      write = false;
-                                    }),
-                                  ),
-                                const SizedBox(height: 12),
-                                DropdownButton<String>(
-                                  isExpanded: true,
-                                  value: ip ?? '',
-                                  items: [
-                                    for (final host in ips)
-                                      DropdownMenuItem(
-                                        value: host,
-                                        child: Text('局域网直连 · $host'),
-                                      ),
-                                    const DropdownMenuItem(
-                                      value: '',
-                                      child: Text('仅本机 / 手动转发'),
-                                    ),
-                                  ],
-                                  onChanged: (v) => update(() {
-                                    ip = v == '' ? null : v;
-                                    if (ip != null && !entire) {
-                                      scope = _Scope.window;
-                                    }
-                                    write = false;
-                                    ai = false;
-                                    audio = false;
-                                    clipboard = false;
-                                  }),
-                                ),
-                                if (ip != null && !ai)
-                                  Text(
-                                    "直连端口 ${preferences['port'] ?? defaultDirectPort} · ${preferences['fixed'] == true ? '固定密码和临时密码' : '临时密码'}",
-                                  ),
-                                if (ips.isEmpty)
-                                  const Text('未找到可用的局域网 IPv4 地址'),
-                                if (entire && ip == null)
-                                  const Text('本机连接仅支持查看桌面。选择局域网地址后可授权控制。')
-                                else if (!entire && ip != null) ...[
-                                  CheckboxListTile(
-                                    title: const Text('创建 AI 专用邀请'),
-                                    subtitle: const Text(
-                                      '分享此窗口的画面、控件名称、类型、状态和位置。有效期 15 分钟。',
-                                    ),
-                                    value: ai,
-                                    onChanged: (v) => update(() {
-                                      ai = v!;
-                                      write = false;
-                                    }),
-                                  ),
-                                  if (ai)
-                                    CheckboxListTile(
-                                      title: const Text('允许 AI 填写文本和点击控件'),
-                                      subtitle: const Text(
-                                        '操作可能提交表单或修改文件。默认只读。',
-                                      ),
-                                      value: write,
-                                      onChanged: (v) =>
-                                          update(() => write = v!),
-                                    )
-                                  else
-                                    const Text('普通邀请仅共享所选窗口的画面。'),
-                                ] else ...[
-                                  if (!entire)
-                                    CheckboxListTile(
-                                      value: scope == _Scope.windows,
-                                      onChanged: (v) => update(
-                                        () => scope = v!
-                                            ? _Scope.windows
-                                            : _Scope.window,
-                                      ),
-                                      title: const Text('共享所有可见窗口（含新窗口）'),
-                                    ),
-                                  if (entire && ip != null)
-                                    CheckboxListTile(
-                                      value: audio,
-                                      onChanged: (v) =>
-                                          update(() => audio = v!),
-                                      title: const Text('共享系统声音'),
-                                      subtitle: const Text(
-                                        '包括默认输出设备上的通话和通知，不采集麦克风',
-                                      ),
-                                    ),
-                                  CheckboxListTile(
-                                    value: write,
-                                    onChanged: (v) => update(() {
-                                      write = v!;
-                                      if (!write) clipboard = false;
-                                    }),
-                                    title: Text(entire ? '允许远程控制整个桌面' : '允许操作'),
-                                    subtitle: Text(
-                                      entire
-                                          ? '对方可以使用鼠标和键盘操作本机应用'
-                                          : '允许切换焦点、修改文字和点击控件',
-                                    ),
-                                  ),
-                                  if (entire && ip != null && write)
-                                    CheckboxListTile(
-                                      value: clipboard,
-                                      onChanged: (v) =>
-                                          update(() => clipboard = v!),
-                                      title: const Text('允许读写文本剪贴板'),
-                                      subtitle: const Text(
-                                        '对方可手动获取或覆盖剪贴板文本，包括密码和验证码',
-                                      ),
-                                    ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(ctx),
-                            child: const Text('取消'),
-                          ),
-                          FilledButton(
-                            onPressed: () => Navigator.pop(ctx, true),
-                            child: Text(
-                              ai
-                                  ? (write ? '创建 AI 操作邀请' : '创建 AI 只读邀请')
-                                  : ip != null
-                                  ? (write ? '局域网共享并允许控制' : '局域网只读共享')
-                                  : (write ? '开始共享' : '只读共享'),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                ) ??
-                false);
-        if (!ok || !mounted) return;
-        final entire = scope == _Scope.desktop;
-        ai = ai && scope == _Scope.window && ip != null;
+        if (!automatic) {
+          final selection = await showDialog<ShareSelection>(
+            context: context,
+            builder: (_) => ShareSetupDialog(
+              monitors: [for (var i = 0; i < monitors.length; i++) label(i)],
+              choices: choices,
+              ips: ips,
+              monitor: monitor,
+              scope: scope,
+              ip: ip,
+              xid: xid,
+              preferences: () => preferences,
+              editSettings: _editSettings,
+              stopHint: stopHint,
+            ),
+          );
+          if (selection == null || !mounted) return;
+          (:scope, :ip, :xid, :monitor, :write, :ai, :audio, :clipboard) =
+              selection;
+        }
+        final entire = scope == ShareScope.desktop;
+        ai = ai && !entire && ip != null;
+        final aiDesktop = ai && scope == ShareScope.windows;
         write = write && (ai || (entire ? ip != null : ip == null));
         if (ai) {
           final title = choices.firstWhere((w) => w['xid'] == xid)['title'];
+          final target = aiDesktop
+              ? '桌面可见窗口（含新窗口）。AI 可跨应用查看窗口标题，请先关闭私人窗口。'
+              : '窗口 #$xid  $title';
           final confirmed = await showDialog<bool>(
             context: context,
             builder: (ctx) => AlertDialog(
@@ -787,7 +706,7 @@ class _DesktopState extends State<_Desktop> {
               content: SizedBox(
                 width: 400,
                 child: Text(
-                  '窗口 #$xid  $title\n\nAI 将获取画面、控件名称、类型、状态和位置。画面与标签可能含敏感信息。'
+                  '$target\n\nAI 将获取画面、控件名称、类型、状态和位置。画面与标签可能含敏感信息。'
                   '${write ? '\nAI 可填写文本和点击控件，包括提交表单。' : ''}\n\n仅限一个客户端，15 分钟后失效。$stopHint。',
                 ),
               ),
@@ -834,7 +753,7 @@ class _DesktopState extends State<_Desktop> {
           );
           if (allow != true || !mounted) return;
         }
-        final bind = ip == null ? 0 : _bind(ip!);
+        final bind = ip == null ? 0 : _bind(ip);
         final Pointer<Uint8> result;
         if (entire) {
           final startMonitor = _host
@@ -848,10 +767,16 @@ class _DesktopState extends State<_Desktop> {
               .lookupFunction<
                 Pointer<Uint8> Function(Uint32, Uint32, Uint32),
                 Pointer<Uint8> Function(int, int, int)
-              >(ai ? 'host_start_ai' : 'host_start');
+              >(
+                aiDesktop
+                    ? 'host_start_ai_desktop'
+                    : ai
+                    ? 'host_start_ai'
+                    : 'host_start',
+              );
           result = start(
             xid,
-            ai ? bind : (scope == _Scope.windows ? 1 : 0),
+            ai ? bind : (scope == ShareScope.windows ? 1 : 0),
             write ? 1 : 0,
           );
         }
@@ -863,7 +788,48 @@ class _DesktopState extends State<_Desktop> {
                   Pointer<Uint8> Function(Uint32),
                   Pointer<Uint8> Function(int)
                 >('host_direct');
-            uri = _result(direct(bind))['uri'] as String;
+            try {
+              uri = _result(direct(bind))['uri'] as String;
+            } on StateError catch (error) {
+              if (automatic ||
+                  preferences['autoPort'] != false ||
+                  !{'port_in_use', 'port_denied'}.contains(error.message) ||
+                  !mounted) {
+                rethrow;
+              }
+              final port = preferences['port'] as int;
+              final retry = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: Text('端口 $port 无法使用'),
+                  content: Text(shareFailure(error, port)),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('取消'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('改为自动并重试'),
+                    ),
+                  ],
+                ),
+              );
+              if (!mounted || retry != true) {
+                _stop();
+                return;
+              }
+              preferences = await saveShareSettings({
+                'port': port,
+                'autoPort': true,
+              });
+              if (!mounted) {
+                _stop();
+                return;
+              }
+              uri = _result(direct(bind))['uri'] as String;
+            }
+            preferences = _readPreferences();
             if (entire && write && clipboard) {
               final enable = _host
                   .lookupFunction<
@@ -881,7 +847,7 @@ class _DesktopState extends State<_Desktop> {
               _result(enableAudio());
             }
           } catch (_) {
-            _stop();
+            _stop(manual: !automatic);
             rethrow;
           }
         }
@@ -930,7 +896,10 @@ class _DesktopState extends State<_Desktop> {
         context: context,
         builder: (ctx) => AlertDialog(
           scrollable: true,
-          title: Text('正在共享 · ${shareScope.label}'),
+          title: PilotTitle(
+            Icons.screen_share_outlined,
+            '正在共享 · ${shareScope.label}',
+          ),
           content: SizedBox(
             width: 440,
             child: Column(
@@ -941,7 +910,7 @@ class _DesktopState extends State<_Desktop> {
                   aiInvite
                       ? 'AI 专用 · $shareMode · 15 分钟有效 · ${Uri.parse(invitation).host}'
                       : invitation.startsWith('pilot+tls://')
-                      ? '局域网直连 · $shareMode    ${Uri.parse(invitation).host}'
+                      ? '局域网直连 · $shareMode    ${lan!.authority}'
                       : '仅本机或手动转发 · $shareMode',
                 ),
                 if (desktopActive) Text(monitorLabel),
@@ -949,7 +918,7 @@ class _DesktopState extends State<_Desktop> {
                   const SizedBox(height: 12),
                   const Text(
                     stopHint,
-                    style: TextStyle(color: Color(0xff75e4c9)),
+                    style: TextStyle(color: PilotColors.blue),
                   ),
                 ],
                 const SizedBox(height: 12),
@@ -981,7 +950,7 @@ class _DesktopState extends State<_Desktop> {
                     lan.fragment.split('.').first.toUpperCase(),
                     style: const TextStyle(
                       fontSize: 13,
-                      color: Color(0xff75e4c9),
+                      color: PilotColors.blue,
                     ),
                   ),
                 ],
@@ -994,6 +963,9 @@ class _DesktopState extends State<_Desktop> {
               child: const Text('关闭面板，继续共享'),
             ),
             FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: PilotColors.danger,
+              ),
               onPressed: () {
                 setState(_stop);
                 Navigator.pop(ctx);
@@ -1007,31 +979,47 @@ class _DesktopState extends State<_Desktop> {
       await Navigator.of(context, rootNavigator: true).push(panel);
       if (sharePanel == panel) sharePanel = null;
     } catch (error) {
+      if (automatic && Platform.isWindows && _resident.armed) {
+        if (error is StateError &&
+            const {
+              'display_changed',
+              'desktop_unavailable',
+              'invalid_bind',
+              'capture_failed',
+              'bind_failed',
+              'port_in_use',
+            }.contains(error.message)) {
+          return;
+        }
+        _cancelResident();
+      }
       if (mounted) {
-        _error(
-          error is StateError && error.message == 'shortcut_busy'
-              ? 'Ctrl+Alt+F10 正被其他程序使用，请释放该快捷键后重试。'
-              : error is StateError && error.message == 'port_in_use'
-              ? '直连端口已被占用，请在「密码与端口」里修改。'
-              : error is StateError && error.message == 'display_changed'
-              ? '显示器配置已变化，请重新选择并共享。'
-              : error is StateError && error.message == 'audio_unavailable'
-              ? '无法采集系统声音，请检查默认播放设备，或取消声音共享后重试。'
-              : '无法共享，请检查窗口和系统权限。',
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('无法共享'),
+            content: Text(
+              shareFailure(error, preferences['port'] ?? defaultDirectPort),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('知道了'),
+              ),
+            ],
+          ),
         );
       }
     }
   }
 
-  Future<void> _connect([String? invitation]) async {
+  Future<void> _connect({String? invitation, PasswordSession? previous}) async {
+    PasswordSession? session = previous;
     var value = invitation ?? address.text.trim();
     final target = loginTarget(value);
     if (expectedHost != null &&
         invitation == null &&
-        (target?.split(':').first ??
-                relayMatch(value)?[1] ??
-                Uri.tryParse(value)?.host) !=
-            expectedHost) {
+        (target ?? Connections.keyFor(value)) != expectedHost) {
       _error('邀请地址和所选设备不一致。请确认设备或取消选择。');
       return;
     }
@@ -1040,19 +1028,28 @@ class _DesktopState extends State<_Desktop> {
         _error('请输入对方的设备 ID。');
         return;
       }
-      final link = await showDialog<String>(
+      session = await showDialog<PasswordSession>(
         barrierDismissible: false,
         context: context,
-        builder: (_) => LoginDialog(target),
+        builder: (_) => LoginDialog(
+          target,
+          store: _vault,
+          onRejected: () {
+            final old = recent.session(target);
+            if (old != null) setState(() => recent.expire(old.link));
+          },
+          previous: previous ?? recent.session(target),
+        ),
       );
-      if (!mounted || link == null) return;
-      value = link;
+      if (!mounted || session == null) return;
+      value = session.link;
     }
     if (!validEndpoint(value)) {
       _error('请输入 9 位设备 ID、局域网 IP 或完整邀请链接。');
       return;
     }
     setState(() {
+      _session = session;
       endpoint = value;
       connected = true;
       address.clear();
@@ -1087,18 +1084,39 @@ class _DesktopState extends State<_Desktop> {
       onDeselect: () => setState(() => expectedHost = null),
       onConnect: () => _connect(),
       hosts: recent.hosts,
+      contacts: recent.contacts,
       canResume: (host) => recent.invite(host) != null,
-      onRemove: (host) => setState(() {
-        recent.forget(host);
-        if (expectedHost == host) expectedHost = null;
-      }),
+      onRemove: (host) async {
+        if (!await _removeCredential(host) || !mounted) return;
+        setState(() {
+          if (!recent.forget(host)) {
+            _error('无法更新本地通讯录，请检查目录写入权限。');
+          }
+          if (expectedHost == host) expectedHost = null;
+        });
+      },
       onSelect: (host) {
         final previous = recent.invite(host);
         if (previous != null) {
-          _connect(previous);
+          _connect(invitation: previous, previous: recent.session(host));
           return;
         }
-        if (RegExp(r'^\d{9}$').hasMatch(host)) {
+        if (!host.contains(':') && !isDeviceId(host)) {
+          // Older builds lost the port. Let the user confirm or replace it
+          // before attempting to contact a potentially different service.
+          setState(() => expectedHost = null);
+          address.value = TextEditingValue(
+            text: '$host:$defaultDirectPort',
+            selection: TextSelection(
+              baseOffset: host.length + 1,
+              extentOffset: host.length + 1 + '$defaultDirectPort'.length,
+            ),
+          );
+          fieldFocus.requestFocus();
+          _error('旧记录没有保存端口，请确认或修改端口后连接。');
+          return;
+        }
+        if (isDeviceId(host)) {
           setState(() => expectedHost = null);
           address.text = host;
           _connect();
@@ -1132,11 +1150,11 @@ class _DesktopState extends State<_Desktop> {
                   if (desktopActive || aiActive)
                     const Text(
                       stopHint,
-                      style: TextStyle(fontSize: 12, color: Color(0xff586b86)),
+                      style: TextStyle(fontSize: 12, color: PilotColors.muted),
                     ),
                   TextButton.icon(
                     style: TextButton.styleFrom(
-                      foregroundColor: const Color(0xffbe3737),
+                      foregroundColor: PilotColors.danger,
                     ),
                     onPressed: () => setState(_stop),
                     icon: const Icon(Icons.stop_screen_share_outlined),
@@ -1166,7 +1184,7 @@ class _DesktopState extends State<_Desktop> {
   Widget build(BuildContext context) {
     if (!connected) return Scaffold(body: _home());
     return Scaffold(
-      backgroundColor: const Color(0xff0b131e),
+      backgroundColor: PilotColors.soft,
       body: Column(
         children: [
           ValueListenableBuilder<bool>(
@@ -1184,7 +1202,7 @@ class _DesktopState extends State<_Desktop> {
                         if (!narrow) ...[
                           const Icon(
                             Icons.desktop_windows_outlined,
-                            color: Color(0xff75e4c9),
+                            color: PilotColors.blue,
                             size: 17,
                           ),
                           const SizedBox(width: 8),
@@ -1216,7 +1234,7 @@ class _DesktopState extends State<_Desktop> {
                               active
                                   ? Icons.sensors
                                   : Icons.screen_share_outlined,
-                              color: active ? const Color(0xff75e4c9) : null,
+                              color: active ? PilotColors.blue : null,
                             ),
                           ),
                         ],
@@ -1226,13 +1244,13 @@ class _DesktopState extends State<_Desktop> {
                             onPressed: _disconnect,
                             icon: const Icon(
                               Icons.link_off,
-                              color: Color(0xffffa6a6),
+                              color: PilotColors.danger,
                             ),
                           )
                         else
                           TextButton.icon(
                             style: TextButton.styleFrom(
-                              foregroundColor: const Color(0xffffa6a6),
+                              foregroundColor: PilotColors.danger,
                             ),
                             onPressed: _disconnect,
                             icon: const Icon(Icons.link_off, size: 18),
@@ -1255,7 +1273,47 @@ class _DesktopState extends State<_Desktop> {
     if (fullscreen.value) toggleFullscreen();
     setState(() {
       connected = false;
+      _session = null;
       endpoint = '';
     });
   }
+}
+
+void setDragSurface(int texture, Rect bounds) {
+  if (!Platform.isWindows) return;
+  final lib = DynamicLibrary.executable();
+  if (!lib.providesSymbol('pilot_drag_surface')) return;
+  lib.lookupFunction<
+    Void Function(Int64, Int32, Int32, Int32, Int32),
+    void Function(int, int, int, int, int)
+  >('pilot_drag_surface')(
+    texture,
+    bounds.left.round(),
+    bounds.top.round(),
+    bounds.right.round() - bounds.left.round(),
+    bounds.bottom.round() - bounds.top.round(),
+  );
+}
+
+final bool dragPreviewEnabled = Platform.environment['PILOT_PREDICT'] == '1';
+
+final bool nativeMotionEnabled =
+    Platform.isWindows && Platform.environment['PILOT_MOTION_SURFACE'] != '0';
+
+void setMotionSurface(int texture, Rect bounds, Offset? source) {
+  if (!Platform.isWindows) return;
+  final lib = DynamicLibrary.executable();
+  if (!lib.providesSymbol('pilot_motion_surface')) return;
+  lib.lookupFunction<
+    Void Function(Int64, Int32, Int32, Int32, Int32, Int32, Int32),
+    void Function(int, int, int, int, int, int, int)
+  >('pilot_motion_surface')(
+    texture,
+    bounds.left.round(),
+    bounds.top.round(),
+    bounds.right.round() - bounds.left.round(),
+    bounds.bottom.round() - bounds.top.round(),
+    source?.dx.round() ?? -1,
+    source?.dy.round() ?? -1,
+  );
 }

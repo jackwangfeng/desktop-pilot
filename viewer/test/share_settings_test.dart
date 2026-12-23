@@ -4,6 +4,43 @@ import 'package:pilot_viewer/share_settings.dart';
 import 'package:pilot_viewer/password_login.dart';
 
 void main() {
+  test('port diagnostics never include raw exceptions', () {
+    expect(
+      shareFailure(StateError('port_denied'), 21118),
+      contains('RustDesk'),
+    );
+    expect(shareFailure(StateError('port_in_use'), 24500), contains('24500'));
+    expect(
+      shareFailure(StateError('secret'), 24500),
+      isNot(contains('secret')),
+    );
+  });
+  testWidgets('switching to auto restores saved port and preserves password', (
+    tester,
+  ) async {
+    Map<String, Object?>? saved;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ShareSettings(
+            port: 21128,
+            autoPort: false,
+            fixed: true,
+            save: (fields) async {
+              saved = fields;
+              return {...fields, 'fixed': true};
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.enterText(find.byType(TextField).first, '0');
+    await tester.tap(find.text('自动选端口'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(saved, {'autoPort': true, 'port': 21128});
+  });
   testWidgets('automatic sharing is opt-in, private and read only by default', (
     tester,
   ) async {
@@ -37,6 +74,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(saved, {
       'port': 21118,
+      'autoPort': true,
       'startup': {'ip': '192.168.0.12', 'control': false, 'relay': false},
     });
   });
@@ -72,7 +110,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
-      expect(saved, {'port': 21118, 'password': null, 'startup': null});
+      expect(saved, {
+        'autoPort': true,
+        'port': 21118,
+        'password': null,
+        'startup': null,
+      });
     },
   );
   test('IP only uses the standard LAN port', () {
@@ -109,6 +152,9 @@ void main() {
     );
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).enabled, false);
+    await tester.tap(find.text('指定端口'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '65536');
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
@@ -123,7 +169,11 @@ void main() {
     await tester.enterText(find.byType(TextField).at(2), 'Test Example42');
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
-    expect(saved, {'port': 24488, 'password': 'Test Example42'});
+    expect(saved, {
+      'autoPort': false,
+      'port': 24488,
+      'password': 'Test Example42',
+    });
     expect(find.byType(ShareSettings), findsNothing);
   });
   testWidgets('temporary code starts hidden, masks again and expires', (

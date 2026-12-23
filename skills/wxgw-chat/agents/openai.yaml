@@ -1,0 +1,4 @@
+interface:
+  display_name: "WXGW Chat"
+  short_description: "Manage isolated chat memory, semantic search and reply delivery"
+  default_prompt: "Use $wxgw-chat to add durable conversation history and semantic recall to my chat adapter."

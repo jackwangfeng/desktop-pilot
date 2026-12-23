@@ -43,7 +43,7 @@ unsafe extern "C" fn dp_process(
         return std::ptr::null_mut();
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
-        if input.is_null() || len > 2560 * 1600 * 3 || (len != 0 && rgb.is_null()) {
+        if input.is_null() || len > 3840 * 2160 * 3 || (len != 0 && rgb.is_null()) {
             return Err("invalid_input");
         }
         let raw = unsafe { CStr::from_ptr(input) }.to_bytes();

@@ -12,3 +12,6 @@ PRODUCT_BUNDLE_IDENTIFIER = local.desktoppilot.combined
 
 // The copyright displayed in application information
 PRODUCT_COPYRIGHT = Copyright © 2026 深圳市玖陆零壹科技有限责任公司. All rights reserved.
+
+// Retain C entry points resolved by Dart FFI in stripped release builds.
+OTHER_LDFLAGS = $(inherited) -Wl,-u,_pilot_texture_create -Wl,-u,_pilot_texture_close -Wl,-u,_pilot_texture_update -Wl,-export_dynamic

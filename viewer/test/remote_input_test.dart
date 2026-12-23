@@ -1,14 +1,39 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pilot_viewer/client.dart';
+import 'package:pilot_viewer/display_modes.dart';
 import 'package:pilot_viewer/main.dart';
 import 'package:pilot_viewer/remote_input.dart';
 
 class _Feed extends PilotClient {
   final events = <PilotEvent>[];
+  bool lane = false;
+  bool buffered = false;
+  bool prefetchAllowed = false;
+  @override
+  set allowPrefetch(bool value) => prefetchAllowed = value;
+  int bufferedReads = 0;
+  @override
+  bool get prefetched => buffered;
+  Completer<void>? videoGate, inputGate;
+  final sent = <PilotEvent>[];
+  @override
+  bool get independentInput => lane;
+  @override
+  Future<void> sendInput(int base, List<PilotEvent> batch) async {
+    expect(base, seq);
+    sent.addAll(batch);
+    await inputGate?.future;
+  }
+
+  DisplayModes? modes;
+  int receivedQuality = 0;
+  @override
+  set quality(int value) => receivedQuality = value;
   int seq = 0;
   bool control = true, fail = false;
   bool? ack;
@@ -32,7 +57,14 @@ class _Feed extends PilotClient {
   bool desktop = false, instant = false, ime = false;
   @override
   Future<PilotFrame> next({List<PilotEvent> input = const []}) async {
+    if (buffered) {
+      expect(input, isEmpty);
+      expect(receivedQuality, 0);
+      bufferedReads++;
+      buffered = false;
+    }
     events.addAll(input);
+    if (videoGate != null) await videoGate!.future;
     if (fail) throw StateError('disconnected');
     final recorder = ui.PictureRecorder();
     ui.Canvas(recorder);
@@ -49,6 +81,7 @@ class _Feed extends PilotClient {
       0,
       100,
       2,
+      displayModes: modes,
       copyOut: copyOut,
       copied: text,
       audio: audio,
@@ -64,6 +97,234 @@ class _Feed extends PilotClient {
 }
 
 void main() {
+  testWidgets(
+    'desktop reconnect and input mode changes preserve the local choice',
+    (tester) async {
+      final feed = _Feed()
+        ..desktop = true
+        ..instant = true;
+      await tester.binding.setSurfaceSize(const Size(1024, 768));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(home: PilotViewer(createClient: () => feed)),
+      );
+      Future<void> tick() => tester.pump(const Duration(milliseconds: 100));
+      Future<void> reconnect() async {
+        feed.fail = true;
+        await tick();
+        expect(find.text('重连中'), findsOneWidget);
+        feed.fail = false;
+        await tester.pump(const Duration(milliseconds: 500));
+        await tick();
+      }
+
+      await tick();
+      expect(find.text('退出控制'), findsOneWidget);
+      await reconnect();
+      expect(find.text('退出控制'), findsOneWidget);
+      feed.ime = true;
+      await tick();
+      expect(find.text('退出控制'), findsOneWidget);
+      await tester.tap(find.text('退出控制'));
+      await tick();
+      await reconnect();
+      expect(find.text('启用控制'), findsOneWidget);
+      await tester.tapAt(const Offset(512, 392));
+      await tick();
+      expect(feed.events, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'stale input is dropped and a fresh authorized frame restores control',
+    (tester) async {
+      final feed = _Feed()
+        ..desktop = true
+        ..instant = true
+        ..lane = true;
+      await tester.binding.setSurfaceSize(const Size(1024, 768));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(home: PilotViewer(createClient: () => feed)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      feed.videoGate = Completer<void>();
+      feed.inputGate = Completer<void>();
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tapAt(const Offset(512, 392));
+      await tester.pump();
+      expect(feed.sent, hasLength(1));
+      feed.inputGate!.completeError(StateError('expired_frame'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('启用控制'), findsOneWidget);
+      feed.inputGate = null;
+      feed.videoGate!.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('退出控制'), findsOneWidget);
+      expect(feed.sent, hasLength(1));
+      await tester.tapAt(const Offset(600, 392));
+      await tester.pump();
+      expect(feed.sent, hasLength(2));
+      expect(feed.sent.last['x'], isNot(feed.sent.first['x']));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('software prefetch requires a live desktop and stops on pause', (
+    tester,
+  ) async {
+    final feed = _Feed()..control = false;
+    await tester.pumpWidget(
+      MaterialApp(home: PilotViewer(createClient: () => feed)),
+    );
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(feed.seq, greaterThan(1));
+    expect(feed.prefetchAllowed, isFalse);
+    feed.desktop = true;
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(feed.prefetchAllowed, isTrue);
+    await tester.tap(find.byTooltip('暂停接收'));
+    await tester.pump();
+    expect(feed.prefetchAllowed, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('mode catalog validates the server and picks an actual mode', () {
+    final info = {
+      'current': [1920, 1080],
+      'original': [1920, 1080],
+      'pixels': [3840, 2160],
+      'modes': [
+        [1280, 720],
+        [1920, 1080],
+        [1280, 720],
+      ],
+    };
+    final display = DisplayModes.parse(info)!;
+    expect(display.output, DisplayOutput.system);
+    for (final output in DisplayOutput.values) {
+      expect(
+        DisplayModes.parse({...info, 'output': output.name})!.output,
+        output,
+      );
+    }
+    expect(
+      DisplayModes.parse({...info, 'output': 'unknown'})!.output,
+      DisplayOutput.system,
+    );
+    expect(display.modes.length, 2);
+    expect(display.closest(const Size(1366, 768)), (1280, 720));
+    expect(display.pixels, (3840, 2160));
+    expect(
+      DisplayModes.parse({
+        ...info,
+        'modes': [
+          [0, 720],
+        ],
+      }),
+      isNull,
+    );
+  });
+  testWidgets(
+    'resolution menu keeps quality per viewer and requires control before changing desktop',
+    (tester) async {
+      final feed = _Feed()
+        ..desktop = true
+        ..control = false
+        ..ack = true
+        ..modes = const DisplayModes(
+          (1920, 1080),
+          (1920, 1080),
+          (1920, 1080),
+          [(1920, 1080), (1280, 720)],
+        );
+      await tester.binding.setSurfaceSize(const Size(1060, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(home: PilotViewer(createClient: () => feed)),
+      );
+      Future<void> settle() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump(const Duration(milliseconds: 80));
+      }
+
+      await settle();
+      await tester.tap(find.byTooltip('分辨率'));
+      await settle();
+      expect(find.textContaining('请先启用控制'), findsOneWidget);
+      feed.buffered = true;
+      await tester.tap(find.text('720p'));
+      await settle();
+      expect(feed.bufferedReads, 1);
+      expect(feed.receivedQuality, 720);
+      expect(feed.events, isEmpty);
+      feed.control = true;
+      await settle();
+      await tester.tap(find.text('启用控制'));
+      await settle();
+      await tester.tap(find.byTooltip('分辨率'));
+      await settle();
+      await tester.tap(find.text('1280 × 720').last);
+      await settle();
+      expect(feed.events.single, {
+        'kind': 'resolution',
+        'width': 1280,
+        'height': 720,
+      });
+      feed.modes = const DisplayModes(
+        (1280, 720),
+        (1920, 1080),
+        (1280, 720),
+        [(1920, 1080), (1280, 720)],
+      );
+      await settle();
+      await tester.tap(find.byTooltip('分辨率'));
+      await settle();
+      await tester.tap(find.text('恢复原分辨率'));
+      await settle();
+      expect(feed.events.last, {'kind': 'resolution', 'restore': true});
+      expect(feed.events, hasLength(2));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'single headless mode offers no fake system resolutions on compact windows',
+    (tester) async {
+      final feed = _Feed()
+        ..desktop = true
+        ..ime = true
+        ..modes = const DisplayModes(
+          (1920, 1080),
+          (1920, 1080),
+          (1920, 1080),
+          [(1920, 1080)],
+          output: DisplayOutput.headless,
+        );
+      await tester.binding.setSurfaceSize(const Size(375, 740));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(home: PilotViewer(createClient: () => feed)),
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(find.byTooltip('分辨率'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.textContaining('无头显示器'), findsOneWidget);
+      expect(find.text('系统仅提供此模式'), findsOneWidget);
+      expect(find.text('匹配本机屏幕'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets(
     'Windows sends Ctrl+C and Meta+C and receives new Mac copies',
     (tester) async {
@@ -91,7 +352,7 @@ void main() {
       );
       Future<void> tick() => tester.pump(const Duration(milliseconds: 70));
       await tick();
-      await tester.tap(find.text('启用控制'));
+      expect(find.text('退出控制'), findsOneWidget);
       await tick();
       for (final mod in [
         LogicalKeyboardKey.controlLeft,
@@ -124,7 +385,7 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
   testWidgets(
-    'Windows restores control only for the same authorized view',
+    'Focus restores control only for the same authorized view',
     (tester) async {
       final feed = _Feed()
         ..desktop = true
@@ -135,7 +396,7 @@ void main() {
         MaterialApp(home: PilotViewer(createClient: () => feed)),
       );
       await tester.pump(const Duration(milliseconds: 50));
-      await tester.tap(find.text('启用控制'));
+      expect(find.text('退出控制'), findsOneWidget);
       await tester.pump();
       Future<void> change(AppLifecycleState state) async {
         tester.binding.handleAppLifecycleStateChanged(state);
@@ -164,7 +425,10 @@ void main() {
       expect(find.text('启用控制'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    variant: TargetPlatformVariant(<TargetPlatform>{
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+    }),
   );
 
   test('clipboard safety limits and invitation protection', () {
@@ -206,6 +470,9 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 50));
     final menu = find.byTooltip('传输剪贴板文本');
+    expect(menu, findsOneWidget);
+    await tester.tap(find.text('退出控制'));
+    await tester.pump();
     expect(menu, findsNothing);
     await tester.tap(find.text('启用控制'));
     await tester.pump();
@@ -287,7 +554,7 @@ void main() {
       MaterialApp(home: PilotViewer(createClient: () => feed)),
     );
     await tester.pump(const Duration(milliseconds: 50));
-    await tester.tap(find.text('启用控制'));
+    expect(find.text('退出控制'), findsOneWidget);
     await tester.pump();
     expect(find.text('Mac 输入法'), findsOneWidget);
     for (final key in [
@@ -370,7 +637,7 @@ void main() {
     },
   );
   testWidgets(
-    'Control requires opt-in, maps letterboxed pixels and disarms on interruption',
+    'Explicit read-only blocks input and a window reconnect requires confirmation',
     (tester) async {
       final feed = _Feed();
       await tester.binding.setSurfaceSize(const Size(1024, 768));
@@ -379,8 +646,11 @@ void main() {
         MaterialApp(home: PilotViewer(createClient: () => feed)),
       );
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
       // 56 px toolbar + 672 px viewport + 40 px footer. Image scale is 2.24.
       const center = Offset(512, 392);
+      await tester.tap(find.text('退出控制'));
+      await tester.pump();
       await tester.tapAt(center);
       await tester.pump(const Duration(milliseconds: 400));
       expect(feed.events, isEmpty);
@@ -400,8 +670,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(feed.events.length, 2);
       await tester.tap(find.byTooltip('继续接收'));
-      await tester.pump();
-      await tester.tap(find.text('启用控制'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('退出控制'), findsOneWidget);
       await tester.pump();
       await tester.tapAt(center);
       feed.fail = true;
@@ -433,8 +703,8 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('整个桌面'), findsOneWidget);
-    expect(find.byTooltip('切换远端应用'), findsNothing);
-    await tester.tap(find.text('启用控制'));
+    expect(find.byTooltip('切换远端应用'), findsOneWidget);
+    expect(find.text('退出控制'), findsOneWidget);
     await tester.pump();
     final g = await tester.startGesture(const Offset(512, 392));
     await g.moveBy(const Offset(122, 61));
@@ -480,6 +750,81 @@ void main() {
     q.disarm();
   });
   testWidgets(
+    'drag and release cross a stalled frame over the independent socket',
+    (tester) async {
+      final feed = _Feed()
+        ..desktop = true
+        ..instant = true
+        ..lane = true;
+      await tester.binding.setSurfaceSize(const Size(1024, 768));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(home: PilotViewer(createClient: () => feed)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('退出控制'), findsOneWidget);
+      await tester.pump();
+      final shown = feed.seq;
+      feed.videoGate = Completer<void>();
+      await tester.pump(const Duration(milliseconds: 80));
+      final held = await tester.startGesture(const Offset(512, 392));
+      await held.moveBy(const Offset(42, 0));
+      await tester.pump();
+      expect(feed.sent.map((e) => e['kind']), ['down', 'dragMove']);
+      await tester.tap(find.byTooltip('暂停接收'), pointer: 42);
+      await tester.pump();
+      expect(feed.sent.last['kind'], 'up');
+      expect(feed.seq, shown);
+      expect(feed.events, isEmpty);
+      await held.up();
+      feed.videoGate!.complete();
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+  testWidgets(
+    'input bypasses stalled frames and never retries an unconfirmed click',
+    (tester) async {
+      final feed = _Feed()
+        ..desktop = true
+        ..instant = true
+        ..lane = true;
+      await tester.binding.setSurfaceSize(const Size(1024, 768));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(home: PilotViewer(createClient: () => feed)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('退出控制'), findsOneWidget);
+      await tester.pump();
+      final shown = feed.seq;
+      feed.videoGate = Completer<void>();
+      feed.inputGate = Completer<void>();
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tapAt(const Offset(512, 392));
+      await tester.pump();
+      await tester.tapAt(const Offset(602, 392));
+      await tester.pump();
+      expect(feed.sent, hasLength(1));
+      expect(feed.seq, shown);
+      final first = feed.inputGate!;
+      feed.inputGate = Completer<void>();
+      first.complete();
+      await tester.pump();
+      expect(feed.sent, hasLength(2));
+      expect(feed.seq, shown);
+      feed.inputGate!.completeError(StateError('input_rejected'));
+      await tester.pump();
+      feed.videoGate!.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(feed.events, isEmpty);
+      expect(feed.sent, hasLength(2));
+      expect(find.text('启用控制'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+  testWidgets(
     'Instant desktop wakes polling, sends each click once and streams drag',
     (tester) async {
       final feed = _Feed()
@@ -491,8 +836,9 @@ void main() {
         MaterialApp(home: PilotViewer(createClient: () => feed)),
       );
       await tester.pump(const Duration(milliseconds: 50));
-      await tester.tap(find.text('启用控制'));
+      expect(find.text('退出控制'), findsOneWidget);
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
       // 56 px toolbar + 672 px viewport + 40 px footer. Image scale is 2.24.
       const center = Offset(512, 392);
       await tester.tapAt(center);
@@ -553,8 +899,11 @@ void main() {
       ..desktop = true
       ..instant = true;
     q.press(1, Offset.zero);
+    expect(q.dragging, isFalse);
     q.motion(1, const Offset(10, 10));
+    expect(q.dragging, isTrue);
     q.disarm(release: true);
+    expect(q.dragging, isFalse);
     expect(q.drain(), isEmpty);
     q.enabled = true;
     q.press(1, Offset.zero);

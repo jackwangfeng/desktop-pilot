@@ -1,5 +1,6 @@
 //! Separate, single-use LAN invitation for one user-selected file.
 //! No viewer credentials, browsing, remote path parameters or automatic opens.
+mod folder;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rustls::{
     ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
@@ -505,6 +506,7 @@ fn command(req: &Value) -> Result<Value> {
                     ip.parse::<Ipv4Addr>().map_err(|_| BAD)?,
                     string("path")?,
                     req["priority"] == true,
+                    req["folder"] == true,
                 ))
             } else {
                 None
@@ -521,7 +523,12 @@ fn command(req: &Value) -> Result<Value> {
                 .name("pilot-file".into())
                 .spawn(move || {
                     let result = match outgoing {
-                        Some((ip, path, priority)) => worker.send(ip, Path::new(&path), priority),
+                        Some((ip, path, priority, true)) => {
+                            folder::send(&worker, ip, Path::new(&path), priority)
+                        }
+                        Some((ip, path, priority, false)) => {
+                            worker.send(ip, Path::new(&path), priority)
+                        }
                         None => worker.receive(&invite),
                     };
                     let mut state = worker.lock();
@@ -552,6 +559,19 @@ unsafe extern "C" fn dp_settings(op: i32, p: *mut u8, n: usize) -> *mut u8 {
     unsafe { json_call(op, p, n, crate::direct::settings::command) }
 }
 
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dp_credentials(op: i32, p: *mut u8, n: usize) -> *mut u8 {
+    unsafe { json_call(op, p, n, crate::credentials::command) }
+}
+
+// Local-only verification. The signed bytes, never an untrusted decoded
+// manifest, cross the update trust boundary.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dp_update(op: i32, p: *mut u8, n: usize) -> *mut u8 {
+    unsafe { json_call(op, p, n, crate::update::verify) }
+}
+
 unsafe fn json_call(
     op: i32,
     p: *mut u8,
@@ -578,7 +598,7 @@ unsafe fn json_call(
             .map_or(null, |s| s.into_raw().cast())
         }
         2 if !p.is_null() => {
-            drop(unsafe { CString::from_raw(p.cast::<c_char>()) });
+            unsafe { CString::from_raw(p.cast::<c_char>()) }.into_bytes().fill(0);
             null
         }
         _ => null,
@@ -617,6 +637,36 @@ mod tests {
         ] {
             assert!(valid_name(s).is_err())
         }
+    }
+    #[test]
+    fn folder_uses_file2_and_waits_for_confirmation() {
+        let dir = std::env::temp_dir().join(crate::token().unwrap());
+        let out = dir.join("out");
+        let path = dir.join("目录");
+        fs::create_dir_all(&out).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("hello.txt"), b"hello").unwrap();
+        let sender = Arc::new(Transfer::default());
+        let receiver = Arc::new(Transfer::default());
+        let s = sender.clone();
+        let a = thread::spawn(move || folder::send(&s, Ipv4Addr::LOCALHOST, &path, true));
+        let invite = wait(&sender, "waiting")["invite"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let r = receiver.clone();
+        let b = thread::spawn(move || r.receive(&invite));
+        let offer = wait(&receiver, "offer");
+        assert_eq!(offer["name"], "目录.zip");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        receiver.offer(out.clone()).unwrap();
+        b.join().unwrap().unwrap();
+        a.join().unwrap().unwrap();
+        let bytes = fs::read(out.join("目录.zip")).unwrap();
+        assert_eq!(bytes.len(), offer["size"].as_u64().unwrap() as usize);
+        assert!(bytes.windows(5).any(|w| w == b"hello"));
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn linked_tls_roundtrip_conflict_and_cancel() {

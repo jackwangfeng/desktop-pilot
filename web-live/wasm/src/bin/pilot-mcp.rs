@@ -62,7 +62,12 @@ mod native {
              "outputSchema":{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"error":{"type":"string"}}}}
         ]});
         if lan {
-            result["tools"].as_array_mut().unwrap().drain(..3);
+            let list = result["tools"].as_array_mut().unwrap();
+            list.remove(2); // Focus remains local only.
+            list.push(json!({"name":"remote_wait_event","description":"Wait on the host for a change to controls or selected window dimensions since the supplied frame. Consumes that frame even on timeout.",
+                "inputSchema":{"type":"object","required":["frame","timeout_ms"],"properties":{"frame":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":4000}},"additionalProperties":false}}));
+            list.push(json!({"name":"remote_handoff","description":"End this AI invitation permanently and hand control back to the operator.",
+                "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
         }
         result
     }
@@ -75,6 +80,8 @@ mod native {
         let args = &params["arguments"];
         let empty = args.is_null() || args.as_object().is_some_and(|a| a.is_empty());
         match params["name"].as_str() {
+            Some("remote_wait_event") if agent.is_lan() => agent.wait_event(args).map(structured),
+            Some("remote_handoff") if empty && agent.is_lan() => agent.handoff().map(structured),
             Some("remote_list_windows") if empty => agent.list_windows().map(structured),
             Some("remote_focus_window") if empty => agent.focus_window().map(structured),
             Some("remote_select_window") if args.as_object().is_some_and(|a| a.len() == 1) => {

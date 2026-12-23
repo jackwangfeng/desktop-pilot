@@ -1,15 +1,17 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'pilot_theme.dart';
 import 'package:flutter/services.dart';
 
 import 'pilot_logo.dart';
+import 'pilot_update.dart'
+    if (dart.library.js_interop) 'pilot_update_stub.dart';
 
 const pilotCompany = '深圳市玖陆零壹科技有限责任公司';
-const pilotVersion = '0.15.2';
-const pilotBuild = '30';
-const _blue = Color(0xff205fe3);
-const _ink = Color(0xff192941);
-const _muted = Color(0xff586b86);
+const pilotVersion = '0.17.0';
+const pilotBuild = '70';
+const _ink = PilotColors.ink;
+const _muted = PilotColors.muted;
 
 String get _platform => kIsWeb
     ? 'Web'
@@ -29,21 +31,8 @@ void registerViewerFontLicense() {
   });
 }
 
-Future<void> showPilotAbout(BuildContext context) => showDialog<void>(
-  context: context,
-  builder: (_) => Theme(
-    data: ThemeData(
-      useMaterial3: true,
-      fontFamily: 'Roboto',
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: _blue,
-        primary: _blue,
-        surface: Colors.white,
-      ),
-    ),
-    child: const _About(),
-  ),
-);
+Future<void> showPilotAbout(BuildContext context) =>
+    showDialog<void>(context: context, builder: (_) => const _About());
 
 class _About extends StatefulWidget {
   const _About();
@@ -217,6 +206,11 @@ class _AboutState extends State<_About> {
                         ),
                         child: const Text('开源许可'),
                       ),
+                      if (supportsPilotUpdate)
+                        TextButton(
+                          onPressed: () => checkPilotUpdate(context),
+                          child: const Text('检查更新'),
+                        ),
                       FilledButton.icon(
                         style: FilledButton.styleFrom(
                           padding: const EdgeInsets.symmetric(horizontal: 15),

@@ -173,7 +173,7 @@ impl Direct {
             viewers.0.len()
         };
         Ok(
-            json!({"ok":true,"viewers":count,"remaining":remaining,"fixed":access.fixed.is_some(),"password":password,"address":addr,"fingerprint":fingerprint}),
+            json!({"ok":true,"viewers":count,"remaining":remaining,"fixed":access.fixed.is_some(),"password":password,"address":addr,"fingerprint":fingerprint,"shareId":self.hub.group.map(|id|format!("{id:016x}"))}),
         )
     }
 
@@ -286,7 +286,7 @@ impl Hub {
             a.slots[slot].paired = true;
             self.peers.lock().unwrap().push(Arc::downgrade(&peer));
         }
-        self.serve(socket, peer)
+        self.serve(socket, peer, false)
     }
 }
 

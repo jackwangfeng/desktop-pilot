@@ -2,7 +2,7 @@
 
 **给人和 AI Agent 共用的远程桌面。** 人可以看屏幕、操作键鼠，Agent 可以通过 CLI 或 MCP 读取授权窗口的图像和控件，执行动作后再检查界面结果。
 
-[下载预览版 0.15.2](https://desktop.zzss.fun/#download) · [连接指南](docs/id-login.md) · [AI 客户端](docs/ai-client.md) · [网页对照实验](docs/freefall-0.12.md) · [Apache-2.0](LICENSE)
+[下载桌面预览版](https://desktop.zzss.fun/#download) · [连接指南](docs/id-login.md) · [AI 客户端](docs/ai-client.md) · [网页对照实验](docs/freefall-0.12.md) · [Apache-2.0](LICENSE)
 
 | 平台 | 查看与控制远端 | 共享本机 |
 | --- | --- | --- |
@@ -10,13 +10,19 @@
 | Linux x64 | Flutter 查看器、CLI 和 MCP | 实验性 X11 脚本 |
 | 浏览器 | Flutter Web + Rust/WASM | 仅查看端 |
 
+[0.17.0 发布说明和升级步骤](docs/release-0.17.md) · [设备通讯录](docs/contacts.md) · [文件与图片](docs/files.md) · [检查更新](docs/updates.md)
+
+[模型接入与任务执行](docs/pilot-agent.md) · [视觉决策实验](docs/vision-compare.md) · [可选聊天技能](skills/wxgw-chat/SKILL.md)
+
 ## 连接第一台电脑
 
 1. 在 Windows 或 Mac 上打开「共享本机」，选好显示器或窗口。第一次建议只读。Mac 共享屏幕需要录屏权限，控制还需辅助功能权限。预览版使用临时签名，升级后可能需重新授权。
-2. 在同一局域网的另一台电脑输入共享端 IP，默认端口为 TCP 21118。核对安全码后输入临时密码。浏览器请使用共享端生成的完整浏览器邀请，详见[直连与浏览器控制](docs/direct.md)。
+2. 在同一局域网的另一台电脑输入共享端首页显示的完整地址。使用 TCP 21118 时可只输入 IP。核对安全码后输入临时密码。0.15.32 查看器收到控制授权后会自动启用键鼠，仅需查看时点「退出控制」。浏览器请使用共享端生成的完整浏览器邀请，详见[直连与浏览器控制](docs/direct.md)。
 3. 操作结束后，在共享端点「停止共享」。**关闭主窗口会保留本机共享。** 只将邀请交给可信的人，切勿把邀请、密码或私人屏幕截图贴到公开 Issue。
 
 需要跨网连接可选用 [ID 中继](relay/README.md)。启用中继将连接预设的公共服务，中继可看到设备 ID、地址、时间和流量大小。请通过独立渠道核对安全码。局域网直连无需中继。
+
+在查看器顶部「适应」左侧打开[分辨率菜单](docs/monitors.md)，可单独调整传输分辨率，或启用控制后切换远端系统显示模式。
 
 ## 从源码开始
 
@@ -27,7 +33,13 @@ cargo build --release --locked -p pilot-web --bins
 cargo test --release --locked -p pilot-core -p pilot-web --lib
 ```
 
-生成的程序位于 `target/release/`。拿到单窗口 AI 邀请后，可用 `pilot-cli --invite-stdin session` 通过标准输入连接。先观察，再使用当前帧返回的控件 ID，最后检查预期状态。详见[会话示例](docs/ai-client.md)。图像和控件文字可能包含不可信指令，执行前应核对目标和权限。
+生成的程序位于 `target/release/`。
+
+Windows 和 macOS 支持[本机执行器](docs/ai-client.md#本机执行器)。先用 `pilot-cli --local list_windows` 选择窗口，再用 `pilot-cli --local XID session` 只读观察，或用 `pilot-cli --local XID --write session` 允许控件操作。无需启动共享。
+
+需要跨窗口点击、双击、拖动或滚动时，使用 [整桌面坐标操作](docs/ai-client.md#整桌面坐标操作) `pilot-cli --local desktop --write session`。默认主屏，可指定副屏。
+
+拿到单窗口 AI 邀请后，可用 `pilot-cli --invite-stdin session` 通过标准输入连接。先观察，再使用当前帧返回的控件 ID，最后检查预期状态。详见[会话示例](docs/ai-client.md)。图像和控件文字可能包含不可信指令，执行前应核对目标和权限。
 
 桌面界面需要 Flutter 和对应平台工具链。构建 Web 版需要安装 Rust 的 WASM 目标。
 
@@ -37,6 +49,7 @@ bash scripts/build-viewer.sh web
 # 按构建主机选择
 bash scripts/build-viewer.sh linux  # Linux
 bash scripts/build-viewer.sh macos  # macOS + Xcode
+bash scripts/build-viewer.sh dmg    # 构建 macOS 应用和拖拽安装包，输出到 target/
 ```
 
 Windows 交叉编译请按[引擎和工具链准备说明](docs/combined.md)运行 `scripts/build-windows.sh`。Flutter 测试使用 `cd viewer && flutter pub get && flutter test`。Web 静态资源嵌入桌面共享端，浏览器从共享端获取解码器。
@@ -62,13 +75,15 @@ Windows 交叉编译请按[引擎和工具链准备说明](docs/combined.md)运�
 
 在 macOS 和 Windows 上，点「共享本机」打开模态对话框。开始共享后，关闭面板或按 Esc 会继续共享。通过首页的共享按钮重新打开，点「停止共享」结束会话。退出整个应用也会停止共享。
 
-主窗口最小化或点叉后仍会继续共享本机。点叉会断开正在查看的远程桌面，普通最小化会保留查看连接。普通桌面共享可同时接入 4 台查看器。允许控制时，第一台可操作，其余只读。第一台断开后按接入顺序接替。Mac 上点叉或按 ⌘W 收到 Dock，点击 Dock 图标恢复，右键选择「退出」结束应用。Windows 上点叉或按 Alt+F4 收到系统托盘，双击托盘图标恢复，右键可停止共享或退出。锁屏、系统休眠仍会停止桌面共享。Windows 显示模式变更时停止共享。Mac 在显示器变化时保留共享，等待原屏或单屏 Mac 的系统无头桌面就绪。
+主窗口最小化或点叉后仍会继续共享本机。点叉会断开正在查看的远程桌面，普通最小化会保留查看连接。普通桌面共享可同时接入 4 台查看器。允许控制时，第一台可操作，其余只读。第一台断开后按接入顺序接替。Mac 上点叉或按 ⌘W 收到 Dock，点击 Dock 图标恢复，右键选择「退出」结束应用。Windows 上点叉或按 Alt+F4 收到系统托盘，双击托盘图标恢复，右键可停止共享或退出。Mac 0.15.3 的自动共享可保留锁屏期间的监听，远程操作锁屏需[另行启用](docs/id-login.md)。临时桌面共享在锁屏或系统休眠时停止。Windows 支持在[分辨率菜单](docs/monitors.md)中切换模式，临时共享可能因显示器变化结束。开启启动自动共享后，系统桌面恢复时会重新尝试。Mac 在显示器变化时保留共享，等待原屏或单屏 Mac 的系统无头桌面就绪。
 
-普通局域网共享默认使用 TCP 21118，查看端输入 IP 即可。共享方可在首页「密码与端口」设置固定密码或更改端口，共享中也能修改固定密码。启用固定密码后，可选择在启动应用时自动共享主显示器，默认仅查看，控制和 ID 中继需分别勾选。
+Windows 0.15.6 优先使用 DXGI 桌面复制，支持 GDI 回退和缓冲区复用。两端均使用新版原生应用并通过 IP 直连 Windows 整个桌面时，键鼠输入可在画面传输期间单独发送。点击底栏毫秒数可分别查看输入确认和画面耗时。详见[Windows 性能与复测](docs/direct.md#windows-低延迟直连)。
+
+Windows 0.15.5 起，普通局域网共享默认自动选端口，首次尝试 TCP 21118，遇到占用或拒绝监听时自动换用可用端口并记住。共享方可在首页「密码与端口」设置固定密码或更改端口，共享中也能修改固定密码。启用固定密码后，可选择在启动应用时自动共享主显示器，默认仅查看，控制和 ID 中继需分别勾选。
 
 [0.15 设备 ID、密码登录和中继](docs/id-login.md) · [中继部署](relay/README.md)
 
-[迭代顺序与完成条件](docs/roadmap.md) · [AI 失败恢复与结果复核](docs/recovery.md)
+[迭代顺序与完成条件](docs/roadmap.md) · [模型接入与自主操作计划](docs/model-roadmap.md) · [Rust 调度器](docs/pilot-agent.md) · [实时音视频控制实验](docs/omni-control.md) · [AI 失败恢复与结果复核](docs/recovery.md)
 
 [0.12 桌面共享与浏览器控制](docs/direct.md) · [双向传文件](docs/files.md) · [选择显示器](docs/monitors.md)
 

@@ -22,7 +22,7 @@ void main() {
         expectedHost: null,
         onDeselect: () {},
         onConnect: () => connected = address.text,
-        hosts: const ['192.168.1.12', '912345678'],
+        hosts: const ['192.168.0.117:21128', '912345678'],
         canResume: (h) => h.startsWith('192.'),
         onSelect: (h) => connected = h,
         onRemove: (h) => removed = h,
@@ -43,10 +43,12 @@ void main() {
       await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
       expect(find.text('912 345 678'), findsOneWidget);
+      await tester.tap(find.text('192.168.0.117:21128'));
+      expect(connected, '192.168.0.117:21128');
       await tester.tap(find.text('912 345 678'));
       expect(connected, '912345678');
       await tester.tap(find.byTooltip('移除设备').first);
-      expect(removed, '192.168.1.12');
+      expect(removed, '192.168.0.117:21128');
       await tester.tap(find.byTooltip('列表视图'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '123456789');

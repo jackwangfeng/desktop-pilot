@@ -19,6 +19,6 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_System_LibraryLoader"] }
 
 [workspace]
-members = ["live-core","web-live/wasm","web-live/gateway","windows-agent"]
-default-members = [".", "live-core", "web-live/wasm"]
+members = ["pilot-agent", "live-core","web-live/wasm","web-live/gateway","windows-agent"]
+default-members = ["pilot-agent", ".", "live-core", "web-live/wasm"]
 resolver = "3"

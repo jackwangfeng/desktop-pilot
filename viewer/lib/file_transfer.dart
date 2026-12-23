@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'local_request.dart';
+import 'transfer_native.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'pilot_theme.dart';
 import 'package:flutter/services.dart';
 
 Map<String, dynamic> _request(
@@ -54,12 +56,28 @@ class _TransferState extends State<_Transfer> {
   bool send = true;
   bool priority = true;
   bool ownsJob = false;
+  bool folder = false;
+  bool selecting = false;
+  bool imageCopied = false;
+  String? warning;
+  Directory? imageTemp;
+  File? receivedImage;
+  final drop = TransferDrop();
   @override
   void initState() {
     super.initState();
     try {
       ips = List<String>.from(_request('addresses')['ips'] as List);
       ip = ips.firstOrNull;
+      drop.listen((selection) {
+        if (mounted &&
+            send &&
+            status.isEmpty &&
+            !selecting &&
+            ModalRoute.isCurrentOf(context) == true) {
+          _select(selection);
+        }
+      });
     } catch (_) {
       status = {'phase': 'error', 'error': 'unavailable'};
     }
@@ -69,6 +87,8 @@ class _TransferState extends State<_Transfer> {
   void dispose() {
     timer?.cancel();
     if (ownsJob) _request('cancel');
+    drop.dispose();
+    _cleanImage();
     invitation.dispose();
     super.dispose();
   }
@@ -90,26 +110,121 @@ class _TransferState extends State<_Transfer> {
     });
   }
 
-  Future<void> _choose(bool directory) async {
+  Future<void> _cleanImage() async {
+    final old = imageTemp;
+    imageTemp = null;
+    if (old == null) return;
+    // On Windows an in-flight transfer may briefly retain a file handle.
+    for (var i = 0; i < 4; i++) {
+      try {
+        await old.delete(recursive: true);
+        return;
+      } on FileSystemException {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+    }
+  }
+
+  Future<void> _image() async {
+    setState(() {
+      selecting = true;
+      warning = null;
+    });
+    try {
+      final bytes = await readClipboardImage();
+      if (!mounted) return;
+      await _cleanImage();
+      final dir = await Directory.systemTemp.createTemp('pilot-image-');
+      imageTemp = dir;
+      final file = File(
+        '${dir.path}${Platform.pathSeparator}DesktopPilot-${DateTime.now().millisecondsSinceEpoch}.png',
+      );
+      await file.writeAsBytes(bytes);
+      if (!mounted) {
+        await _cleanImage();
+        return;
+      }
+      setState(() {
+        path = file.path;
+        size = bytes.length;
+        folder = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => warning = '请先复制静态图片，最大 1600 万像素、32 MiB。');
+    } finally {
+      if (!mounted) {
+        await _cleanImage();
+      } else {
+        setState(() => selecting = false);
+      }
+    }
+  }
+
+  Future<void> _copyImage() async {
+    setState(() => selecting = true);
+    try {
+      await writeClipboardImage(
+        receivedImage!,
+        () => mounted && ModalRoute.isCurrentOf(context) == true,
+      );
+      if (mounted) setState(() => imageCopied = true);
+    } catch (_) {
+      if (mounted) setState(() => warning = '无法复制，请检查是否为有效的静态 PNG 图片。');
+    } finally {
+      if (mounted) setState(() => selecting = false);
+    }
+  }
+
+  Future<void> _choose(bool directory, {bool sendFolder = false}) async {
     final selection = await showDialog<String>(
       context: context,
-      builder: (_) => _LocalPath(folder: directory),
+      builder: (_) =>
+          _LocalPath(folder: directory || sendFolder, sendFolder: sendFolder),
     );
     if (!mounted || selection == null) return;
     if (directory) {
-      if (status['phase'] == 'offer') _run('save', {'dir': selection});
+      if (status['phase'] == 'offer') {
+        final String name = status['name'];
+        if (supportsLocalTransfer &&
+            name.toLowerCase().endsWith('.png') &&
+            status['size'] <= maxPngBytes) {
+          receivedImage = File('$selection${Platform.pathSeparator}$name');
+        }
+        _run('save', {'dir': selection});
+      }
       return;
     }
+    await _select(selection);
+  }
+
+  Future<void> _select(String selection) async {
+    if (selecting) return;
+    setState(() {
+      selecting = true;
+      warning = null;
+    });
     try {
-      final length = await File(selection).length();
+      final type = await FileSystemEntity.type(selection, followLinks: false);
+      if (type != FileSystemEntityType.file &&
+          type != FileSystemEntityType.directory) {
+        throw StateError('invalid');
+      }
+      final length = type == FileSystemEntityType.file
+          ? await File(selection).length()
+          : null;
+      if (!mounted) return;
+      await _cleanImage();
       if (mounted) {
         setState(() {
           path = selection;
           size = length;
+          folder = length == null;
         });
       }
-    } on FileSystemException {
-      if (mounted) setState(() => status = {'phase': 'error'});
+    } catch (_) {
+      if (mounted) setState(() => warning = '无法读取此项目。请选择普通文件或文件夹。');
+    } finally {
+      if (mounted) setState(() => selecting = false);
     }
   }
 
@@ -121,6 +236,7 @@ class _TransferState extends State<_Transfer> {
           'exists' => '目标文件已存在，未覆盖。请选择其他目录并重新邀请。',
           'expired' => '邀请、接收确认或重连已超时，请重新邀请。',
           'invalid' => '请选择普通文件，或检查文件名、地址和邀请链接。',
+          'folder' => '文件夹含链接、不支持的名称或超出 ZIP 限制。',
           'size' => '单个文件不能超过 8 GiB。',
           'tls' => '无法验证发送方证书。',
           'digest' || 'changed' => '文件变化或校验失败，已取消。',
@@ -131,7 +247,15 @@ class _TransferState extends State<_Transfer> {
       ];
     }
     if (phase == 'done') {
-      return [Text(send ? '对方已接收并核对文件。' : '文件已通过 SHA-256 校验并保存。')];
+      return [
+        Text(send ? '对方已接收并核对文件。' : '文件已通过 SHA-256 校验并保存。'),
+        if (receivedImage != null)
+          OutlinedButton.icon(
+            onPressed: selecting ? null : _copyImage,
+            icon: const Icon(Icons.copy),
+            label: Text(imageCopied ? '图片已复制' : '将接收的图片复制到剪贴板'),
+          ),
+      ];
     }
     if (phase == 'offer') {
       return [
@@ -173,7 +297,13 @@ class _TransferState extends State<_Transfer> {
     if (phase != null) {
       return [
         const LinearProgressIndicator(),
-        Text(phase == 'approval' ? '等待接收方确认…' : '正在连接…'),
+        Text(
+          phase == 'packing'
+              ? '正在打包文件夹…'
+              : phase == 'approval'
+              ? '等待接收方确认…'
+              : '正在连接…',
+        ),
       ];
     }
     return [
@@ -198,13 +328,46 @@ class _TransferState extends State<_Transfer> {
             ],
             onChanged: (v) => setState(() => ip = v),
           ),
-        OutlinedButton.icon(
-          onPressed: () => _choose(false),
-          icon: const Icon(Icons.file_open),
-          label: Text(path == null ? '选择本地文件' : '重新选择'),
+        if (supportsLocalTransfer)
+          const Text('拖入一个文件或文件夹，或选择下方来源。', style: pilotNote),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton(
+              onPressed: selecting ? null : () => _choose(false),
+              child: const Text('文件'),
+            ),
+            OutlinedButton(
+              onPressed: selecting
+                  ? null
+                  : () => _choose(false, sendFolder: true),
+              child: const Text('文件夹'),
+            ),
+            if (supportsLocalTransfer)
+              OutlinedButton(
+                onPressed: selecting ? null : _image,
+                child: const Text('剪贴板图片'),
+              ),
+          ],
         ),
-        if (path != null) Text('$path · ${_size(size!)}'),
-        const Text('仅发送所选文件，单个文件最大 8 GiB。'),
+        if (selecting) const LinearProgressIndicator(),
+        if (path != null)
+          Text(
+            folder
+                ? '$path → ZIP'
+                : imageTemp != null
+                ? '剪贴板图片 · ${_size(size!)}'
+                : '$path · ${_size(size!)}',
+          ),
+        Text(
+          folder
+              ? '将发送整个文件夹的可见内容，忽略点文件，不跟随链接。ZIP 最大 2 GiB、1 万项。'
+              : imageTemp != null
+              ? '发送当前图片的 PNG 快照。复制邀请会替换本机剪贴板。'
+              : '单个文件最大 8 GiB。',
+          style: pilotNote,
+        ),
         CheckboxListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('优先远控，发送限速 8 MiB/s'),
@@ -212,12 +375,13 @@ class _TransferState extends State<_Transfer> {
           onChanged: (v) => setState(() => priority = v ?? true),
         ),
         FilledButton(
-          onPressed: path == null || ip == null
+          onPressed: selecting || path == null || ip == null
               ? null
               : () => _run('send', {
                   'path': path!,
                   'ip': ip!,
                   'priority': priority,
+                  'folder': folder,
                 }),
           child: const Text('创建一次性文件邀请'),
         ),
@@ -240,7 +404,7 @@ class _TransferState extends State<_Transfer> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('文件传输'),
+    title: const PilotTitle(Icons.folder_outlined, '文件传输'),
     scrollable: true,
     content: SizedBox(
       width: 420,
@@ -248,6 +412,8 @@ class _TransferState extends State<_Transfer> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (warning != null)
+            Text(warning!, style: const TextStyle(color: PilotColors.danger)),
           for (final item in _content())
             Padding(padding: const EdgeInsets.only(bottom: 12), child: item),
         ],
@@ -267,7 +433,8 @@ class _TransferState extends State<_Transfer> {
 }
 
 class _LocalPath extends StatefulWidget {
-  const _LocalPath({required this.folder});
+  const _LocalPath({required this.folder, required this.sendFolder});
+  final bool sendFolder;
   final bool folder;
   @override
   State<_LocalPath> createState() => _LocalPathState();
@@ -314,7 +481,13 @@ class _LocalPathState extends State<_LocalPath> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.folder ? '选择保存目录' : '选择发送文件'),
+    title: Text(
+      widget.sendFolder
+          ? '选择发送文件夹'
+          : widget.folder
+          ? '选择保存目录'
+          : '选择发送文件',
+    ),
     content: SizedBox(
       width: 490,
       height: 360,
@@ -391,7 +564,7 @@ class _LocalPathState extends State<_LocalPath> {
             }
             Navigator.pop(context, dir.path);
           },
-          child: const Text('接收到此目录'),
+          child: Text(widget.sendFolder ? '选择此文件夹' : '接收到此目录'),
         ),
     ],
   );

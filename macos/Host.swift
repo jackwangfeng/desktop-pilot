@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import ScreenCaptureKit
 import AVFoundation
+import IOKit.pwr_mgt
 
 @MainActor final class ShareWindow: NSWindow {
   override func cancelOperation(_ sender: Any?) {
@@ -19,6 +20,7 @@ import AVFoundation
   let demo = Demo()
   let desktop = NSButton(checkboxWithTitle: "共享所有可见窗口（含新窗口）", target: nil, action: nil)
   private let ai = NSButton(checkboxWithTitle: "创建 AI 专用邀请（15 分钟）", target: nil, action: nil)
+  private var aiDesktop = false
   fileprivate var aiMode: Bool { !entireDesktop && direct.state == .on && ai.state == .on }
   private var aiWatch: Timer?
   private var monitors: [DesktopTarget.Display] = []
@@ -49,6 +51,17 @@ import AVFoundation
   private let copyOut = NSButton(checkboxWithTitle: "自动发送新复制的文本到控制端", target: nil, action: nil)
   private let clipboard = NSButton(checkboxWithTitle: "允许手动读写文本剪贴板", target: nil, action: nil)
   private static var clipboardGeneration: UInt64 = 0
+  private static weak var inputOwner: App?
+
+  static func submitInput(_ generation: UInt64, _ width: UInt32, _ height: UInt32,
+                          _ events: [Object]?) -> Bool {
+    guard let host = inputOwner, let session = host.active else { return false }
+    if host.resident { host.refreshConsole() }
+    let enabled = host.allow.state == .on && host.permitsView(true) &&
+      (!host.screenLocked || (host.resident && host.allowLock))
+    return session.directInput(generation, Int(width), Int(height), enabled ? events : nil)
+  }
+
   private static weak var clipboardOwner: App?
   private var demoExport = false
   let start = NSButton(title: "开始共享", target: nil, action: nil)
@@ -260,8 +273,12 @@ import AVFoundation
     guard let ip = addresses.titleOfSelectedItem,
       let handle = socket.withCString({ endpoint in
         ip.withCString { address in
-          aiMode ? dp_direct_start_ai(endpoint, address, allow.state == .on ? 1 : 0)
-            : dp_direct_start_configured(endpoint, address)
+          if aiMode {
+            let write: Int32 = allow.state == .on ? 1 : 0
+            return aiDesktop ? dp_direct_start_ai_desktop(endpoint, address, write)
+              : dp_direct_start_ai(endpoint, address, write)
+          }
+          return dp_direct_start_configured(endpoint, address)
         }
       }) else { throw PilotError.stopped }
     listener = handle
@@ -383,7 +400,7 @@ import AVFoundation
   }
 
   // Only the explicit startup preference may skip the interactive prompt.
-  fileprivate func startPrimary(ip: String, control: Bool, sendCopies: Bool) -> Bool {
+  fileprivate func startPrimary(ip: String, control: Bool, sendCopies: Bool, lockControl: Bool) -> Bool {
     guard active == nil, panel.sheetParent == nil, addresses.itemTitles.contains(ip) else { return false }
     selectDefaultDisplay()
     guard selectedMonitor?.primary == true else { return false }
@@ -392,6 +409,7 @@ import AVFoundation
     sound.state = .off
     allow.state = control ? .on : .off
     copyOut.state = control && sendCopies ? .on : .off
+    allowLock = control && lockControl
     beginShare(automatic: true)
     return active != nil
   }
@@ -438,6 +456,7 @@ import AVFoundation
         target = try AXTarget(pid: pid, windowID: id, title: name)
       }
       var scope: WindowScope?
+      aiDesktop = false
       if aiMode {
         let info = try target.info()
         let alert = NSAlert()
@@ -447,7 +466,22 @@ import AVFoundation
           "\n仅限一个客户端，15 分钟后失效。点菜单栏的停止共享可撤销邀请。"
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: allow.state == .on ? "允许 AI 操作" : "只读共享")
+        let multi = NSButton(checkboxWithTitle: "扩展到桌面可见窗口（含新窗口）", target: nil, action: nil)
+        multi.state = .off
+        multi.sizeToFit()
+        if target !== demo { alert.accessoryView = multi }
         guard alert.runModal() == .alertSecondButtonReturn else { return }
+        if target !== demo && multi.state == .on {
+          let confirm = NSAlert()
+          confirm.messageText = "允许 AI 跨应用访问可见窗口？"
+          confirm.informativeText = "本次邀请将包括桌面上符合条件的窗口和新打开的窗口。窗口标题、画面与控件可能包含敏感信息。请先关闭私人窗口。" +
+            (allow.state == .on ? "AI 可跨应用填写表单、点击和提交。" : "本次只读。")
+          confirm.addButton(withTitle: "取消")
+          confirm.addButton(withTitle: "确认共享多个窗口")
+          guard confirm.runModal() == .alertSecondButtonReturn else { return }
+          scope = DesktopWindows.scope
+          aiDesktop = true
+        }
       } else if target === demo && CommandLine.arguments.contains("--demo-pair") {
         let other = Demo(title: "DesktopPilot Demo 2")
         let window = NSWindow(contentRect: other.view.bounds, styleMask: [.titled],
@@ -480,24 +514,42 @@ import AVFoundation
       directory = dir
       let socket = dir + "/live.sock"
       let publish = entireDesktop && allow.state == .on && copyOut.state == .on
-      var watchers: [Int32: ClipboardChanges] = [:]
+
       let streams = direct.state == .on && !aiMode ? LocalSocket.Streams(
         request: { [weak self] fd, req in
-          guard let self else { return ["ok":false] }
-          let follow = publish && req["follow"] as? Bool == true
-          if !follow { watchers[fd] = nil }
-          else if watchers[fd] == nil { watchers[fd] = ClipboardChanges(.general) }
-          var reply = await session.view(fd, req)
-          guard publish, self.active === session, !session.displayPaused,
+          guard let self, self.active === session else { return ["ok":false] }
+          let controller = req["nativeController"] as? Bool == true
+          if self.resident {
+            self.refreshConsole()
+            guard self.permitsView(controller) else { return ["ok":false, "error":"unstable_window"] }
+            self.wakeDisplayIfNeeded(fd, controller: controller)
+          }
+          let boundary = self.consoleEpoch
+          let follow = publish && !self.screenLocked && !session.displayPaused && req["follow"] as? Bool == true
+          if !follow { self.watchers[fd] = nil }
+          else if self.watchers[fd] == nil { self.watchers[fd] = ClipboardChanges(.general) }
+          var request = req
+          if self.screenLocked { request["locked"] = true }
+          var reply = await session.view(fd, request)
+          guard boundary == self.consoleEpoch, self.active === session else {
+            return ["ok":false, "error":"unstable_window"]
+          }
+          guard publish, !self.screenLocked, !session.displayPaused,
             reply["control"] as? Bool == true, reply["desktop"] as? Bool == true else {
-            watchers[fd] = nil
+            self.watchers[fd] = nil
             return reply
           }
           reply["copyOut"] = true
-          if let text = watchers[fd]?.take(excluding: self.clipboardVersion) { reply["copied"] = text }
+          if let text = self.watchers[fd]?.take(excluding: self.clipboardVersion) { reply["copied"] = text }
           return reply
         },
-        closed: { fd in watchers[fd] = nil; session.removeViewer(fd) }) : nil
+        closed: { [weak self] fd in
+          if let self, self.active === session {
+            self.watchers[fd] = nil
+            if self.wakeOwner == fd { self.releaseDisplayWake() }
+          }
+          session.removeViewer(fd)
+        }) : nil
       server = try LocalSocket(path: socket, streams: streams, onDisconnect: { session.disconnect() }) { req in await session.dispatch(req) }
       if direct.state == .on {
         try startDirect(socket, exportTo: demoExport && target === demo ? dir + "/invite" : nil)
@@ -516,12 +568,16 @@ import AVFoundation
       path.stringValue = listener == nil ? socket : "关闭面板后在首页查看地址和临时密码，或直接复制邀请。"
       if aiMode {
         installStopControls()
-        path.stringValue = "AI 专用 · 15 分钟有效。点菜单栏「停止共享」撤销。" +
+        path.stringValue = (aiDesktop ? "多窗口 AI" : "单窗口 AI") + " · 15 分钟有效。点菜单栏「停止共享」撤销。" +
           (allow.state == .on ? "也可按 ⌃⌥Esc。" : "")
       }
       if entireDesktop {
         copyOut.isEnabled = false
         clipboard.isEnabled = false
+        if let listener, direct.state == .on, allow.state == .on, !aiMode {
+          Self.inputOwner = self
+          dp_direct_input(listener, pilotSubmitInput)
+        }
         if let listener, direct.state == .on, allow.state == .on, clipboard.state == .on {
           Self.clipboardGeneration &+= 1
           Self.clipboardOwner = self
@@ -529,7 +585,12 @@ import AVFoundation
         }
         sound.isEnabled = false
         if sound.state == .on, let monitor = selectedMonitor { startAudio(monitor.id) }
-        observeDisplayChanges()
+        session.onModeChange = { [weak self, weak session] in
+          guard let self, let session, self.active === session else { return }
+          self.displaySleeping()
+          self.displayChanged()
+        }
+        observeDisplayChanges(automatic: automatic, lockControl: allowLock)
         installStopControls()
         path.stringValue = "点击菜单栏的「停止共享」结束。" + (allow.state == .on ? "也可在本机按 Control + Option + Esc。" : "")
       }
@@ -567,11 +628,120 @@ import AVFoundation
     return text
   }
 
+  // Keep the authorized listener only for an explicitly configured startup share.
+  // Sleep, user switching and screen locking can overlap and wake in any order.
+  private var resident = false
+  private var suspendedBy = Set<Notification.Name>()
+  private static let locked = Notification.Name("com.apple.screenIsLocked")
+  private static let unlocked = Notification.Name("com.apple.screenIsUnlocked")
+  private var watchers: [Int32: ClipboardChanges] = [:]
+
+  private var allowLock = false
+  private var screenLocked = false
+  private var consoleEpoch: UInt64 = 0
+  private var onConsole = false
+  private var lastWake = -Double.infinity
+  private var lastConsoleCheck = -Double.infinity
+
+  private var wakeAssertion = IOPMAssertionID(0)
+  private var wakeOwner: Int32?
+  private var lastWakeRequest = -Double.infinity
+
+  // A headless display can report CGDisplayIsAsleep == 0 even when powerd
+  // has blanked the login window. Require the same consent as lock control.
+  func shouldWakeDisplay(controller: Bool, asleep: Bool) -> Bool {
+    resident && allowLock && controller && canResumeDesktop && (screenLocked || asleep)
+  }
+
+  private func releaseDisplayWake() {
+    if wakeAssertion != 0 { _ = IOPMAssertionRelease(wakeAssertion) }
+    wakeAssertion = 0
+    wakeOwner = nil
+    lastWake = -Double.infinity
+    lastWakeRequest = -Double.infinity
+  }
+
+  private func wakeDisplayIfNeeded(_ fd: Int32, controller: Bool) {
+    guard controller, let display = boundDisplay,
+      shouldWakeDisplay(controller: controller, asleep: CGDisplayIsAsleep(display.id) != 0)
+    else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    if wakeOwner != fd { releaseDisplayWake() }
+    wakeOwner = fd
+    lastWakeRequest = now
+    guard now - lastWake >= 4 else { return }
+    lastWake = now
+    // Refresh the existing assertion. Never inject a key or mouse event.
+    let result = IOPMAssertionDeclareUserActivity("DesktopPilot remote viewer" as CFString,
+      kIOPMUserActiveLocal, &wakeAssertion)
+    if result != kIOReturnSuccess {
+      releaseDisplayWake()
+      wakeOwner = fd
+      lastWake = now
+      lastWakeRequest = now
+    }
+  }
+
+  private func refreshConsole(force: Bool = false) {
+    let now = ProcessInfo.processInfo.systemUptime
+    guard force || now - lastConsoleCheck >= 0.3 else { return }
+    lastConsoleCheck = now
+    let state = CGSessionCopyCurrentDictionary() as? [String:Any]
+    onConsole = state?[kCGSessionOnConsoleKey as String] as? Bool == true
+    if state?["CGSSessionScreenIsLocked"] as? Bool == true && !screenLocked {
+      screenLocked = true
+      consoleEpoch &+= 1
+      displaySleeping()
+    }
+    if !canResumeDesktop && active?.displayPaused == false { displaySleeping() }
+  }
+
+  @objc func sessionChanged(_ note: Notification) {
+    guard resident, active != nil else { return }
+    releaseDisplayWake()
+    switch note.name {
+    case Self.locked: screenLocked = true
+    case Self.unlocked: screenLocked = false
+    case NSWorkspace.didWakeNotification: suspendedBy.remove(NSWorkspace.willSleepNotification)
+    case NSWorkspace.sessionDidBecomeActiveNotification:
+      suspendedBy.remove(NSWorkspace.sessionDidResignActiveNotification)
+    default: suspendedBy.insert(note.name)
+    }
+    consoleEpoch &+= 1
+    // Discard any pending capture, keyboard/drag state and clipboard baseline
+    // across both lock and unlock. Rebind only after stable display samples.
+    NSLog("DesktopPilot: console change %@", note.name.rawValue)
+    displaySleeping()
+    lastConsoleCheck = -Double.infinity
+  }
+
+  var canResumeDesktop: Bool {
+    !resident || (onConsole && suspendedBy.isEmpty && (!screenLocked || allowLock))
+  }
+
+  func permitsView(_ nativeController: Bool) -> Bool {
+    canResumeDesktop && (!screenLocked || nativeController)
+  }
+
   private var boundDisplay: DesktopTarget.Display?
   private var pendingDisplay: DesktopTarget.Display?
   private var displayTimer: Timer?
 
-  func observeDisplayChanges() {
+  func observeDisplayChanges(automatic: Bool = false, lockControl: Bool = false) {
+    resident = automatic
+    allowLock = automatic && lockControl && allow.state == .on
+    if resident {
+      let center = NSWorkspace.shared.notificationCenter
+      for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
+                   NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+        center.addObserver(self, selector: #selector(sessionChanged(_:)), name: name, object: nil)
+      }
+      for name in [Self.locked, Self.unlocked] {
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(sessionChanged(_:)),
+          name: name, object: nil, suspensionBehavior: .deliverImmediately)
+      }
+      refreshConsole(force: true)
+    }
     boundDisplay = selectedMonitor
     NotificationCenter.default.addObserver(self, selector: #selector(displayChanged),
       name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -586,6 +756,7 @@ import AVFoundation
   @objc private func displaySleeping() {
     guard let session = active, entireDesktop else { return }
     pendingDisplay = nil
+    watchers.removeAll()
     session.pauseDisplay()
     audioCapture?.stop()
     audioCapture = nil
@@ -594,6 +765,15 @@ import AVFoundation
 
   @objc private func displayChanged() {
     guard let session = active, let original = selectedMonitor else { return }
+    if resident { refreshConsole(force: true) }
+    if wakeOwner != nil && (!canResumeDesktop ||
+      ProcessInfo.processInfo.systemUptime - lastWakeRequest > 8) {
+      releaseDisplayWake()
+    }
+    guard canResumeDesktop else {
+      if !session.displayPaused { displaySleeping() }
+      return
+    }
     let layout = DesktopTarget.Display.available()
     let candidate = original.replacement(in: layout, singleAtStart: monitors.count == 1)
     guard layout.count == NSScreen.screens.count, let candidate,
@@ -609,6 +789,7 @@ import AVFoundation
     guard let target = try? DesktopTarget(display: candidate, showCursor: allow.state != .on)
     else { return }
     session.resumeDisplay(target)
+    NSLog("DesktopPilot: desktop capture resumed")
     boundDisplay = candidate
     pendingDisplay = nil
     picker.selectedItem?.title = "桌面 · " + candidate.label
@@ -649,13 +830,14 @@ import AVFoundation
     NSWorkspace.shared.notificationCenter.addObserver(self,
       selector: entireDesktop ? #selector(displaySleeping) : #selector(endDesktop),
       name: NSWorkspace.screensDidSleepNotification, object: nil)
-    for name in [NSWorkspace.willSleepNotification,
-                 NSWorkspace.sessionDidResignActiveNotification] {
-      NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(endDesktop),
-        name: name, object: nil)
+    if !resident {
+      for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(endDesktop),
+          name: name, object: nil)
+      }
+      DistributedNotificationCenter.default().addObserver(self, selector: #selector(endDesktop),
+        name: Self.locked, object: nil)
     }
-    DistributedNotificationCenter.default().addObserver(self, selector: #selector(endDesktop),
-      name: Notification.Name("com.apple.screenIsLocked"), object: nil)
     guard allow.state == .on else { return }
     let emergency: (NSEvent) -> Bool = { event in
       event.keyCode == 53 && event.modifierFlags.contains([.control, .option])
@@ -677,6 +859,14 @@ import AVFoundation
 
   @objc func shutdown() { stop() }
   func stop() {
+    releaseDisplayWake()
+    resident = false
+    allowLock = false
+    screenLocked = false
+    suspendedBy.removeAll()
+    watchers.removeAll()
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
+    DistributedNotificationCenter.default().removeObserver(self)
     displayTimer?.invalidate()
     displayTimer = nil
     boundDisplay = nil
@@ -689,14 +879,13 @@ import AVFoundation
     webButton.isHidden = false
     copyOut.state = .off
     copyOut.isEnabled = false
+    if Self.inputOwner === self { Self.inputOwner = nil }
     if Self.clipboardOwner === self { Self.clipboardOwner = nil }
     clipboard.state = .off
     clipboard.isEnabled = false
     if let item = stopItem {
       NSStatusBar.system.removeStatusItem(item)
       stopItem = nil
-      NSWorkspace.shared.notificationCenter.removeObserver(self)
-      DistributedNotificationCenter.default().removeObserver(self)
     }
     if let localKey { NSEvent.removeMonitor(localKey); self.localKey = nil }
     if let globalKey { NSEvent.removeMonitor(globalKey); self.globalKey = nil }
@@ -777,6 +966,17 @@ private func validClipText(_ text: String) -> Bool {
 
 // Rust calls these only on a connection worker. Check the grant on the main
 // queue after any pending stop event. Rust frees each returned strdup pointer.
+private func pilotSubmitInput(_ generation: UInt64, _ width: UInt32, _ height: UInt32,
+                              _ ptr: UnsafePointer<CChar>?) -> Int32 {
+  guard !Thread.isMainThread else { return 0 }
+  let events = ptr.flatMap {
+    try? JSONSerialization.jsonObject(with: Data(bytes: $0, count: strlen($0))) as? [Object]
+  }
+  return DispatchQueue.main.sync {
+    App.submitInput(generation, width, height, events) ? 1 : 0
+  }
+}
+
 private func pilotClipRead(_ generation: UInt64) -> UnsafeMutablePointer<CChar>? {
   guard !Thread.isMainThread else { return nil }
   let text = DispatchQueue.main.sync { App.clipboardAccess(generation)?.readClipboard() }
@@ -847,11 +1047,11 @@ public func shareActive() -> Int32 {
 }
 
 @_cdecl("pilot_start_primary")
-public func startPrimary(_ address: UInt32, _ control: Int32, _ sendCopies: Int32) -> Int32 {
+public func startPrimary(_ address: UInt32, _ control: Int32, _ sendCopies: Int32, _ lockControl: Int32) -> Int32 {
   let ip = [24, 16, 8, 0].map { String((address >> $0) & 255) }.joined(separator: ".")
   let start: @MainActor () -> Int32 = {
     prepareHost()
-    return embedded?.startPrimary(ip: ip, control: control == 1, sendCopies: sendCopies == 1) == true ? 1 : 0
+    return embedded?.startPrimary(ip: ip, control: control == 1, sendCopies: sendCopies == 1, lockControl: lockControl == 1) == true ? 1 : 0
   }
   return Thread.isMainThread ? MainActor.assumeIsolated { start() }
     : DispatchQueue.main.sync { start() }

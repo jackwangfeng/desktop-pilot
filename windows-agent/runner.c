@@ -1,5 +1,6 @@
 // Minimal Flutter Windows host for the shared Dart UI. No native plugins required.
 #define _UNICODE
+#define COBJMACROS
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <imm.h>
@@ -14,6 +15,8 @@
 
 static FlutterDesktopViewControllerRef controller;
 static HWND child, frame;
+#include "transfer.h"
+#include "texture.h"
 typedef void (*CloseViewer)(void);
 static CloseViewer close_viewer;
 __declspec(dllexport) void pilot_on_close(CloseViewer callback) {
@@ -172,6 +175,22 @@ static void resize(HWND parent) {
     }
 }
 
+// UI thread only. System interruptions revoke the live grants but keep
+// an explicit startup grant eligible for a fresh session after unlock.
+static bool resident_requested, session_blocked, power_blocked;
+__declspec(dllexport) int pilot_resident(int command) {
+    if (command == 1) resident_requested = true;
+    if (command == 2) resident_requested = false;
+    if (!resident_requested) return 0;
+    if (session_blocked || power_blocked) return 1;
+    HDESK desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!desk) return 1;
+    WCHAR name[128]; DWORD required;
+    BOOL available = GetUserObjectInformationW(desk, UOI_NAME, name, sizeof(name), &required);
+    CloseDesktop(desk);
+    return available && _wcsicmp(name, L"Default") == 0 ? 2 : 1;
+}
+
 static void stop_share(void) {
     HMODULE lib = GetModuleHandleW(L"pilot_windows.dll");
     if (lib) {
@@ -214,7 +233,7 @@ static void tray_menu(HWND hwnd) {
     SetMenuDefaultItem(menu, PILOT_SHOW, FALSE);
     HMODULE host = GetModuleHandleW(L"pilot_windows.dll");
     int (*active)(void) = host ? (void *)GetProcAddress(host, "host_active") : NULL;
-    if (active && active()) AppendMenuW(menu, MF_STRING, PILOT_STOP, L"停止共享");
+    if (resident_requested || (active && active())) AppendMenuW(menu, MF_STRING, PILOT_STOP, L"停止共享");
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING, PILOT_EXIT, L"退出 DesktopPilot");
     SetForegroundWindow(hwnd);
@@ -223,11 +242,14 @@ static void tray_menu(HWND hwnd) {
     DestroyMenu(menu);
     PostMessageW(hwnd, WM_NULL, 0, 0);
     if (action == PILOT_SHOW) restore_frame(hwnd);
-    if (action == PILOT_STOP) stop_share();
+    if (action == PILOT_STOP) { resident_requested = false; stop_share(); }
     if (action == PILOT_EXIT) DestroyWindow(hwnd);
 }
 
 static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_DROPFILES) { transfer_drop((HDROP)w); return 0; }
+    if (msg == WM_SIZE || msg == WM_CLOSE || msg == WM_DPICHANGED || msg == WM_DISPLAYCHANGE ||
+        (msg == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE)) drag_hide();
     // Intercept close before Flutter translates it into an application exit.
     if (msg == WM_CLOSE) {
         if (close_viewer) close_viewer();
@@ -284,16 +306,28 @@ static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     }
-    case WM_DISPLAYCHANGE:
-        // Never resume an old frame lease on a changed monitor layout.
-        stop_share();
+    case WM_DISPLAYCHANGE: {
+        HMODULE lib = GetModuleHandleW(L"pilot_windows.dll");
+        void (*changed)(void) = lib ? (void *)GetProcAddress(lib, "host_display_changed") : NULL;
+        if (changed) changed();
+        else stop_share();
         return 0;
+    }
     case WM_WTSSESSION_CHANGE:
-        if (w == WTS_SESSION_LOCK || w == WTS_CONSOLE_DISCONNECT || w == WTS_REMOTE_DISCONNECT)
+        if (w == WTS_SESSION_LOCK || w == WTS_CONSOLE_DISCONNECT || w == WTS_REMOTE_DISCONNECT) {
+            session_blocked = true;
             stop_share();
+        } else if (w == WTS_SESSION_UNLOCK || w == WTS_CONSOLE_CONNECT || w == WTS_REMOTE_CONNECT) {
+            session_blocked = false;
+        }
         return 0;
     case WM_POWERBROADCAST:
-        if (w == PBT_APMSUSPEND) stop_share();
+        if (w == PBT_APMSUSPEND) {
+            power_blocked = true;
+            stop_share();
+        } else if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) {
+            power_blocked = false;
+        }
         return TRUE;
     case WM_DESTROY:
         Shell_NotifyIconW(NIM_DELETE, &tray);
@@ -302,6 +336,7 @@ static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         clear_cursor();
         if (controller) {
             FlutterDesktopViewControllerRef active = controller;
+            if (active_texture) pilot_texture_close(active_texture->id);
             child = NULL;
             controller = NULL;
             close_viewer = NULL;
@@ -341,6 +376,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show) {
     props.ui_thread_policy = RunOnPlatformThread;
     FlutterDesktopEngineRef engine = FlutterDesktopEngineCreate(&props);
     if (!engine) return 4;
+    textures = FlutterDesktopEngineGetTextureRegistrar(engine);
     controller = FlutterDesktopViewControllerCreate(r.right, r.bottom, engine);
     if (!controller) return 5;
     child = FlutterDesktopViewGetHWND(FlutterDesktopViewControllerGetView(controller));
@@ -361,6 +397,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show) {
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         if (msg.message == WM_HOTKEY && msg.wParam == 0x4450) {
+            resident_requested = false;
             stop_share();
             continue;
         }

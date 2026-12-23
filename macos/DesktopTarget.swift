@@ -1,7 +1,46 @@
 import AppKit
 import ApplicationServices
 import ScreenCaptureKit
+import VideoToolbox
 import Carbon.HIToolbox
+
+// Keep at most one complete surface. The capture queue never waits for
+// compression, a slower receiver, or a main-actor rendering callback.
+private final class LatestSurface: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+  private let mutex = NSLock()
+  private var last: CVPixelBuffer?
+  private var stopped = false
+  private var updated = 0.0
+
+  func stream(_ stream: SCStream, didStopWithError error: Error) {
+    mutex.lock(); defer { mutex.unlock() }
+    stopped = true
+    last = nil
+  }
+
+  func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer,
+              of type: SCStreamOutputType) {
+    guard type == .screen, sample.isValid,
+      let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+        as? [[SCStreamFrameInfo: Any]],
+      let status = attachments.first?[.status] as? Int,
+      let state = SCFrameStatus(rawValue: status) else { return }
+    mutex.lock(); defer { mutex.unlock() }
+    guard !stopped else { return }
+    if state == .complete, let image = sample.imageBuffer {
+      last = image
+      updated = ProcessInfo.processInfo.systemUptime
+    } else if state != .idle {
+      last = nil
+    }
+  }
+
+  func newest() throws -> CVPixelBuffer? {
+    mutex.lock(); defer { mutex.unlock() }
+    if stopped { throw PilotError.unstable_window }
+    return ProcessInfo.processInfo.systemUptime - updated < 1 ? last : nil
+  }
+}
 
 /// Pixel-only target pinned to one display at the time sharing begins.
 @MainActor final class DesktopTarget: Target {
@@ -38,21 +77,17 @@ import Carbon.HIToolbox
       return current.sorted { $0.id < $1.id } == expected.sorted { $0.id < $1.id }
     }
 
-    // A headless Mac Studio exposes "unkn"/"virt" through Core Graphics.
-    // Never route a removed secondary monitor to an unrelated primary.
-    private var headless: Bool { vendor == 0x756e6b6e && model == 0x76697274 && serial == 0 }
+    private var identity: DPMacOutput {
+      DPMacOutput(id: id, vendor: vendor, model: model, serial: serial, primary: primary ? 1 : 0)
+    }
+
+    var outputKind: String { String(cString: dp_mac_output_kind(identity)) }
 
     func replacement(in screens: [Display], singleAtStart: Bool) -> Display? {
-      if let same = screens.first(where: {
-        $0.id == id && $0.vendor == vendor && $0.model == model && $0.serial == serial
-      }) { return same }
-      if serial != 0 {
-        let matches = screens.filter { $0.vendor == vendor && $0.model == model && $0.serial == serial }
-        if matches.count == 1 { return matches[0] }
+      let index = screens.map(\.identity).withUnsafeBufferPointer {
+        Int(dp_mac_output_replacement(identity, $0.baseAddress, $0.count, singleAtStart ? 1 : 0))
       }
-      guard singleAtStart, primary, screens.count == 1, let only = screens.first,
-        only.primary, only.headless || headless else { return nil }
-      return only
+      return screens.indices.contains(index) ? screens[index] : nil
     }
   }
 
@@ -62,6 +97,60 @@ import Carbon.HIToolbox
   private let showCursor: Bool
   private var cachedFilter: SCContentFilter?
   private let drag = DragState()
+  private var stream: SCStream?
+  private var surface: LatestSurface?
+  private var retryStream = 0.0
+  private var lastProbe: (Double, CGImage)?
+  private var latestImage: (CVPixelBuffer, CGImage)?
+  var continuous = false
+
+  func endCapture() {
+    let old = stream
+    stream = nil
+    surface = nil
+    latestImage = nil
+    lastProbe = nil
+    old?.stopCapture(completionHandler: { _ in })
+  }
+
+  private func streamed(_ filter: SCContentFilter, _ config: SCStreamConfiguration) async throws -> CGImage? {
+    if stream == nil {
+      let sink = LatestSurface()
+      config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+      config.queueDepth = 3
+      config.pixelFormat = kCVPixelFormatType_32BGRA
+      config.colorSpaceName = CGColorSpace.sRGB
+      let next = SCStream(filter: filter, configuration: config, delegate: sink)
+      try next.addStreamOutput(sink, type: .screen,
+        sampleHandlerQueue: DispatchQueue(label: "DesktopPilot.screen", qos: .userInteractive))
+      surface = sink
+      stream = next
+      try await next.startCapture()
+      guard stream === next else {
+        try? await next.stopCapture()
+        throw PilotError.stopped
+      }
+      for _ in 0..<24 {
+        if try sink.newest() != nil { break }
+        try await Task.sleep(nanoseconds: 5_000_000)
+      }
+    }
+    guard let frame = try surface?.newest() else {
+      if let (stamp, image) = lastProbe, ProcessInfo.processInfo.systemUptime - stamp < 1 {
+        return image
+      }
+      return nil
+    }
+    lastProbe = nil
+    if let (prior, image) = latestImage, prior === frame { return image }
+    var result: CGImage?
+    guard VTCreateCGImageFromCVPixelBuffer(frame, options: nil, imageOut: &result) == noErr,
+          let result, result.width == width, result.height == height else {
+      throw PilotError.unstable_window
+    }
+    latestImage = (frame, result)
+    return result
+  }
 
   /// Reserve the release event before posting a press, so a disconnect or an
   /// allocation failure cannot leave the button down. The watchdog retains
@@ -110,16 +199,129 @@ import Carbon.HIToolbox
     setHD(false)
   }
 
-  static func resolution(_ source: CGSize, hd: Bool) -> (Int,Int) {
-    let scale = min(1, (hd ? 2560 : 1600) / source.width, (hd ? 1600 : 1200) / source.height)
+  static func resolution(_ source: CGSize, hd: Bool, quality: Int? = nil) -> (Int,Int) {
+    let limit: CGSize
+    switch hd ? quality : nil {
+    case 720: limit = CGSize(width:1280, height:720)
+    case 1080: limit = CGSize(width:1920, height:1080)
+    case 1440: limit = CGSize(width:2560, height:1440)
+    case 2160: limit = CGSize(width:3840, height:2160)
+    default: limit = hd ? CGSize(width:2560, height:1600) : CGSize(width:1600, height:1200)
+    }
+    let scale = min(1, limit.width / source.width, limit.height / source.height)
     return (max(2, Int((source.width * scale).rounded())),
             max(2, Int((source.height * scale).rounded())))
   }
 
-  func setHD(_ enabled: Bool) {
+  func setHD(_ enabled: Bool, quality: Int? = nil) {
     let source = enabled ? CGSize(width: display.pixelWidth, height: display.pixelHeight)
                          : display.bounds.size
-    (width, height) = Self.resolution(source, hd: enabled)
+    let size = Self.resolution(source, hd: enabled, quality: quality)
+    if size != (width, height) { endCapture() }
+    (width, height) = size
+  }
+
+  // Count logical desktop points in the menu; Retina capture works in pixels.
+  struct Mode {
+    let native: CGDisplayMode
+    var size: [Int] { [native.width, native.height] }
+    var pixels: [Int] { [native.pixelWidth, native.pixelHeight] }
+    func matches(_ other: Mode) -> Bool {
+      native.ioDisplayModeID == other.native.ioDisplayModeID && size == other.size &&
+        pixels == other.pixels && native.refreshRate == other.native.refreshRate
+    }
+  }
+
+  // One viewer owns the change. Preserve the exact scale and refresh rate,
+  // and never undo a later local change or configure a replacement monitor.
+  struct ModeChange {
+    fileprivate let screen: Display
+    fileprivate let original: Mode
+    fileprivate let applied: Mode
+
+    fileprivate func owns(_ current: Display, _ mode: Mode) -> Bool {
+      current.id == screen.id && current.vendor == screen.vendor && current.model == screen.model &&
+        current.serial == screen.serial && current.rotation == screen.rotation && applied.matches(mode)
+    }
+
+    @MainActor @discardableResult func restore() -> Bool {
+      guard let current = try? Display(screen.id), let mode = CGDisplayCopyDisplayMode(screen.id),
+        owns(current, Mode(native: mode)), CGDisplayIsInMirrorSet(screen.id) == 0
+      else { return false }
+      return CGDisplaySetDisplayMode(screen.id, original.native, nil) == .success
+    }
+  }
+
+  private var catalog: [Mode]?
+  static func availableModes(_ id: CGDirectDisplayID, current now: Mode) -> [Mode] {
+    var result = [now]
+    if CGDisplayIsInMirrorSet(id) == 0,
+      let all = CGDisplayCopyAllDisplayModes(id, nil) as? [CGDisplayMode] {
+      // Prefer the same backing scale, then the closest refresh rate.
+      func rank(_ mode: CGDisplayMode) -> (Int, Double) {
+        let sameScale = mode.pixelWidth * now.native.width == now.native.pixelWidth * mode.width
+        return (sameScale ? 0 : 1, abs(mode.refreshRate - now.native.refreshRate))
+      }
+      for mode in all.sorted(by: { rank($0) < rank($1) }) where mode.isUsableForDesktopGUI() {
+        let item = Mode(native: mode)
+        if item.size.allSatisfy({ (2...8192).contains($0) }) && !result.contains(where: { $0.size == item.size }) {
+          result.append(item)
+          if result.count == 64 { break }
+        }
+      }
+    }
+    return result
+  }
+
+  func modeInfo(_ change: inout ModeChange?) -> Object? {
+    guard let mode = CGDisplayCopyDisplayMode(display.id) else { return nil }
+    let now = Mode(native: mode)
+    if change?.owns(display, now) != true { change = nil }
+    guard now.size.allSatisfy({ (2...8192).contains($0) }) else { return nil }
+    if catalog?.first?.matches(now) != true {
+      catalog = Self.availableModes(display.id, current: now)
+    }
+    guard let catalog else { return nil }
+    return Self.modePacket(display, current: now, original: change?.original.size ?? now.size, catalog: catalog)
+  }
+
+  static func modePacket(_ display: Display, current now: Mode, original: [Int], catalog: [Mode]) -> Object {
+    var sizes = catalog.map(\.size)
+    if !sizes.contains(original) {
+      if sizes.count >= 64 { sizes.removeLast() }
+      sizes.append(original)
+    }
+    var result: Object = ["output": display.outputKind, "current": now.size, "original": original, "modes": sizes]
+    if now.size != now.pixels { result["pixels"] = now.pixels }
+    return result
+  }
+
+  func switchMode(_ event: Object, change: inout ModeChange?) throws -> Bool {
+    try verify()
+    guard CGDisplayIsInMirrorSet(display.id) == 0,
+      let mode = CGDisplayCopyDisplayMode(display.id),
+      let catalog, catalog.first?.matches(Mode(native:mode)) == true
+    else { throw PilotError.stale_image }
+    let now = Mode(native:mode)
+    if change?.owns(display, now) != true { change = nil }
+    releaseInput()
+    if event["restore"] as? Bool == true && event.count == 2 {
+      guard let active = change else { return false }
+      guard active.restore() else { throw PilotError.invalid_action }
+      change = nil
+      return true
+    }
+    guard event.count == 3, let width = event["width"] as? Int, let height = event["height"] as? Int,
+      let next = catalog.first(where: { $0.size == [width, height] }) else { throw PilotError.invalid_action }
+    if next.size == now.size { return false }
+    let original = change?.original ?? now
+    let requested = next.size == original.size ? original : next
+    guard CGDisplaySetDisplayMode(display.id, requested.native, nil) == .success else {
+      throw PilotError.invalid_action
+    }
+    change = requested.matches(original) ? nil :
+      ModeChange(screen: display, original: original, applied: requested)
+    return true
   }
 
   private func verify() throws {
@@ -189,6 +391,21 @@ import Carbon.HIToolbox
     config.width = width
     config.height = height
     config.showsCursor = showCursor
+    if continuous && ProcessInfo.processInfo.systemUptime >= retryStream {
+      do {
+        if let image = try await streamed(filter, config) {
+          try verify()
+          return image
+        }
+        // A still desktop may stop producing frames. Recheck it once
+        // instead of returning a stale surface forever.
+        lastProbe = nil
+      } catch {
+        endCapture()
+        retryStream = ProcessInfo.processInfo.systemUptime + 3
+      }
+    }
+    try verify()
     let image: CGImage
     do {
       image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
@@ -197,6 +414,7 @@ import Carbon.HIToolbox
       throw error
     }
     try verify()
+    if stream != nil { lastProbe = (ProcessInfo.processInfo.systemUptime, image) }
     guard image.width == width, image.height == height else {
       throw PilotError.unsupported_window_size
     }

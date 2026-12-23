@@ -56,7 +56,7 @@ fn keyboard(key: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 }
 
 fn axis(n: &Value, source: usize, screen: i32, offset: i32, span: i32) -> Result<i32> {
-    if !(1..=2560).contains(&source)
+    if !(1..=3840).contains(&source)
         || !(1..=65536).contains(&span)
         || !(1..=span).contains(&screen)
         || !(0..=span - screen).contains(&offset)
@@ -207,8 +207,8 @@ impl Input {
         }
         if source.0 == 0
             || source.1 == 0
-            || source.0 > 2560
-            || source.1 > 1600
+            || source.0 > 3840
+            || source.1 > 2160
             || screen.size.0 <= 0
             || screen.size.1 <= 0
         {
@@ -331,6 +331,8 @@ mod tests {
     use serde_json::json;
     #[test]
     fn pixel_mapping_and_bounds() {
+        assert!(axis(&json!(3839), 3840, 3840, 0, 3840).is_ok());
+        assert!(axis(&json!(3840), 3840, 3840, 0, 3840).is_err());
         assert_eq!(
             axis(&json!(0), 1280, 2560, 0, 2560).unwrap() * 2560 / 65536,
             1

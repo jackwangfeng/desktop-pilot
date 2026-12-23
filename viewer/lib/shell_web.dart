@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 Widget desktopShell(Widget viewer) => viewer;
 
 VoidCallback? onFirstFrame;
+bool Function(Object)? get recoverLogin => null;
 String connectionError(Object error) {
   final reason = error.toString();
   if (reason.contains('missing_token') ||
@@ -21,3 +22,10 @@ bool get canFullscreen => false;
 void toggleFullscreen() {}
 
 void setRemoteKeyboard(bool active) {}
+
+void setDragSurface(int texture, Rect bounds) {}
+
+final bool dragPreviewEnabled = false;
+
+final bool nativeMotionEnabled = false;
+void setMotionSurface(int texture, Rect bounds, Offset? source) {}

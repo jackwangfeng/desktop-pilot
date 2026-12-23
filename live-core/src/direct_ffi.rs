@@ -143,6 +143,24 @@ unsafe extern "C" fn dp_direct_start_ai(
     bind: *const c_char,
     writable: i32,
 ) -> *mut c_void {
+    unsafe { start_ai_scope(endpoint, bind, writable, Direct::start_ai) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dp_direct_start_ai_desktop(
+    endpoint: *const c_char,
+    bind: *const c_char,
+    writable: i32,
+) -> *mut c_void {
+    unsafe { start_ai_scope(endpoint, bind, writable, Direct::start_ai_desktop) }
+}
+
+unsafe fn start_ai_scope(
+    endpoint: *const c_char,
+    bind: *const c_char,
+    writable: i32,
+    start: fn(&str, &str, bool) -> Result<Direct, &'static str>,
+) -> *mut c_void {
     if endpoint.is_null() || bind.is_null() || !matches!(writable, 0 | 1) {
         return ptr::null_mut();
     }
@@ -150,7 +168,7 @@ unsafe extern "C" fn dp_direct_start_ai(
         // SAFETY: the host lends two NUL terminated strings for this call.
         let endpoint = unsafe { CStr::from_ptr(endpoint) }.to_str().ok()?;
         let bind = unsafe { CStr::from_ptr(bind) }.to_str().ok()?;
-        let direct = Direct::start_ai(endpoint, bind, writable == 1).ok()?;
+        let direct = start(endpoint, bind, writable == 1).ok()?;
         Some(Box::into_raw(Box::new(direct)).cast::<c_void>())
     })
     .ok()
@@ -188,4 +206,87 @@ unsafe extern "C" fn dp_direct_relay_status(handle: *mut c_void) -> i32 {
         return 0;
     };
     catch_unwind(AssertUnwindSafe(|| direct.relay_status())).unwrap_or(0)
+}
+
+type Submit = extern "C" fn(u64, u32, u32, *const c_char) -> i32;
+
+struct PlatformInput {
+    submit: Submit,
+    active: Option<u64>,
+}
+
+impl direct::DesktopInput for PlatformInput {
+    fn apply(
+        &mut self,
+        generation: u64,
+        size: (usize, usize),
+        events: &[serde_json::Value],
+    ) -> bool {
+        let Ok(bytes) = serde_json::to_vec(events) else {
+            return false;
+        };
+        let Ok(payload) = CString::new(bytes) else {
+            return false;
+        };
+        self.active = Some(generation);
+        (self.submit)(generation, size.0 as u32, size.1 as u32, payload.as_ptr()) == 1
+    }
+    fn release(&mut self) {
+        if let Some(generation) = self.active.take() {
+            (self.submit)(generation, 0, 0, ptr::null());
+        }
+    }
+    // DesktopTarget runs its own drag watchdog.
+    fn tick(&mut self) {}
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dp_direct_input(handle: *mut c_void, submit: Option<Submit>) {
+    // SAFETY: the host retains its listener for the duration of registration.
+    if let (Some(direct), Some(submit)) = (unsafe { handle.cast::<Direct>().as_ref() }, submit) {
+        direct.enable_input(Box::new(PlatformInput {
+            submit,
+            active: None,
+        }));
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    use direct::DesktopInput;
+    use std::sync::Mutex;
+
+    #[test]
+    fn callback_preserves_generation_and_releases_once() {
+        static CALLS: Mutex<Vec<(u64, u32, u32, Option<String>)>> = Mutex::new(Vec::new());
+        extern "C" fn collect(g: u64, w: u32, h: u32, p: *const c_char) -> i32 {
+            // SAFETY: PlatformInput owns the payload until this callback returns.
+            let data =
+                (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
+            CALLS.lock().unwrap().push((g, w, h, data));
+            1
+        }
+        let mut input = PlatformInput {
+            submit: collect,
+            active: None,
+        };
+        let events = [serde_json::json!({"kind":"down","x":5,"y":9})];
+        input.release();
+        assert!(input.apply(u64::MAX, (1920, 1080), &events));
+        input.release();
+        input.release();
+        assert_eq!(
+            *CALLS.lock().unwrap(),
+            vec![
+                (
+                    u64::MAX,
+                    1920,
+                    1080,
+                    Some(serde_json::to_string(&events).unwrap())
+                ),
+                (u64::MAX, 0, 0, None)
+            ]
+        );
+    }
 }

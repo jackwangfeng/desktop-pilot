@@ -29,7 +29,7 @@ void main() {
       final button = tester.widget<TextButton>(
         find.widgetWithText(TextButton, label),
       );
-      expect(button.style!.backgroundColor!.resolve({}), mint);
+      expect(button.style!.backgroundColor!.resolve({}), accent);
     }
     await tester.binding.setSurfaceSize(const Size(340, 600));
     await tester.pumpAndSettle();

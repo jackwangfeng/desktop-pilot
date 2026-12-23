@@ -342,7 +342,11 @@ if __name__ == "__main__":
                    help="share this window read-only over TLS and print a private invitation")
     p.add_argument("--direct-ai", metavar="PRIVATE_IP",
                    help="issue a 15-minute AI invitation, read-only unless --allow-actions")
+    p.add_argument("--ai-visible-windows", action="store_true",
+                   help="explicitly include all eligible visible windows and titles, including newly opened windows, in --direct-ai")
     a = p.parse_args()
+    if a.ai_visible_windows and not a.direct_ai:
+        p.error("--ai-visible-windows requires --direct-ai")
     if a.direct_ai is not None:
         if not a.direct_ai or a.desktop or a.socket or a.direct is not None:
             p.error("--direct-ai requires one window and manages its own socket")
@@ -351,7 +355,7 @@ if __name__ == "__main__":
         if not a.direct or a.allow_actions or a.desktop or a.socket:
             p.error("--direct requires one read-only window and manages its own socket")
         a.live = True
-    bridge = Bridge(str(a.xid), a.title, a.allow_actions, desktop=a.desktop)
+    bridge = Bridge(str(a.xid), a.title, a.allow_actions, desktop=a.desktop or a.ai_visible_windows)
     if a.live:
         from live_channel import LiveBridge
         from window_delta import WindowCapture
@@ -365,7 +369,7 @@ if __name__ == "__main__":
                 sock.listen(1)
                 sock.settimeout(0.5)
                 with direct_view(path, a.direct or a.direct_ai, ai=bool(a.direct_ai),
-                                 writable=a.allow_actions) as (invitation, active):
+                                 writable=a.allow_actions, desktop=a.ai_visible_windows) as (invitation, active):
                     print(invitation, flush=True)
                     try:
                         while active():

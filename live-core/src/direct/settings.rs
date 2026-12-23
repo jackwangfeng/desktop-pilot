@@ -70,16 +70,21 @@ fn startup(value: &Value) -> Result<Value> {
     if control && value["copyOut"] == true {
         saved["copyOut"] = json!(true);
     }
+    if control && value["lockControl"] == true {
+        saved["lockControl"] = json!(true);
+    }
     Ok(saved)
 }
 
+#[derive(Clone)]
 pub(super) struct Settings {
+    pub auto_port: bool,
     pub startup: Value,
     pub port: u16,
     pub fixed: Option<Verifier>,
 }
 
-fn path() -> Result<PathBuf> {
+pub(super) fn path() -> Result<PathBuf> {
     let dir = std::env::var_os(if cfg!(windows) {
         "LOCALAPPDATA"
     } else {
@@ -105,6 +110,7 @@ impl Settings {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self {
                     port: 21118,
+                    auto_port: true,
                     startup: Value::Null,
                     fixed: None,
                 });
@@ -126,13 +132,20 @@ impl Settings {
                     .map_err(|_| ERROR)?,
             })
         };
+        let port = port(&value["port"])?;
+        // Old non-default ports may have firewall rules tied to them.
+        let auto_port = match value.get("autoPort") {
+            None => port == 21118,
+            Some(v) => v.as_bool().ok_or(ERROR)?,
+        };
         Ok(Self {
+            auto_port,
             startup: if fixed.is_some() {
                 startup(&value["startup"])?
             } else {
                 Value::Null
             },
-            port: port(&value["port"])?,
+            port,
             fixed,
         })
     }
@@ -152,7 +165,7 @@ impl Settings {
             .fixed
             .as_ref()
             .map(|v| json!({"salt":v.salt,"digest":v.digest}));
-        let data = json!({"version":1,"port":self.port,"fixed":fixed,"startup":self.startup});
+        let data = json!({"version":1,"autoPort":self.auto_port,"port":self.port,"fixed":fixed,"startup":self.startup});
         let written = writer
             .write_all(data.to_string().as_bytes())
             .and_then(|_| writer.sync_all());
@@ -162,6 +175,13 @@ impl Settings {
             ERROR
         })
     }
+}
+pub(super) fn remember(mut cfg: Settings, actual: u16) -> Result<()> {
+    if cfg.auto_port && cfg.port != actual {
+        cfg.port = actual;
+        cfg.save(&path()?)?;
+    }
+    Ok(())
 }
 pub(super) fn load() -> Result<Settings> {
     Settings::read(&path()?)
@@ -182,10 +202,15 @@ pub(super) fn command_at(req: &Value, file: &Path, host: Option<&Hub>) -> Result
         Some("read") => (),
         Some("save") => {
             let next = port(&req["port"])?;
-            if host.is_some() && next != settings.port {
+            let auto_port = match req.get("autoPort") {
+                Some(v) => v.as_bool().ok_or(ERROR)?,
+                None => settings.auto_port && next == settings.port,
+            };
+            if host.is_some() && (next != settings.port || auto_port != settings.auto_port) {
                 return Err("sharing_active");
             }
             settings.port = next;
+            settings.auto_port = auto_port;
             match req.get("password") {
                 Some(Value::String(s)) => settings.fixed = Some(Verifier::new(s)?),
                 Some(Value::Null) => settings.fixed = None,
@@ -209,12 +234,44 @@ pub(super) fn command_at(req: &Value, file: &Path, host: Option<&Hub>) -> Result
         _ => return Err(ERROR),
     }
     Ok(
-        json!({"port":settings.port,"fixed":settings.fixed.is_some(),"startup":settings.startup,"ips":addresses()}),
+        json!({"port":settings.port,"autoPort":settings.auto_port,"fixed":settings.fixed.is_some(),"startup":settings.startup,"ips":addresses()}),
     )
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lock_control_is_opt_in_and_requires_control() {
+        let mut opts = json!({"ip":"192.168.1.20","relay":true,"control":true});
+        assert!(startup(&opts).unwrap()["lockControl"].is_null());
+        opts["lockControl"] = json!(true);
+        assert_eq!(startup(&opts).unwrap()["lockControl"], true);
+        opts["control"] = json!(false);
+        assert!(startup(&opts).unwrap()["lockControl"].is_null());
+    }
+
+    #[test]
+    fn auto_port_defaults_and_legacy_migration() {
+        let file = std::env::temp_dir().join(format!("pilot-port-{}", getrandom::u64().unwrap()));
+        assert!(Settings::read(&file).unwrap().auto_port);
+        for (port, auto) in [(21118, true), (23456, false)] {
+            fs::write(&file, json!({"version":1,"port":port}).to_string()).unwrap();
+            assert_eq!(Settings::read(&file).unwrap().auto_port, auto);
+        }
+        for auto in [true, false] {
+            let result = command_at(
+                &json!({"op":"save","port":21118,"autoPort":auto}),
+                &file,
+                None,
+            )
+            .unwrap();
+            assert_eq!(result["autoPort"], auto);
+            assert_eq!(Settings::read(&file).unwrap().auto_port, auto);
+        }
+        assert!(command_at(&json!({"op":"save","port":21118,"autoPort":1}), &file, None).is_err());
+        fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn preferences_round_trip_without_plaintext() {
         let file = std::env::temp_dir().join(format!("pilot-test-{}", getrandom::u64().unwrap()));

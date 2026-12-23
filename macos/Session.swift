@@ -5,7 +5,7 @@ typealias Object = [String: Any]
   func info() throws -> Object
   func focus() throws
   func remoteInput(_ event: Object) throws
-  func setHD(_ enabled: Bool)
+  func setHD(_ enabled: Bool, quality: Int?)
   func releaseInput()
   func cursorPacket() -> [Any]?
   func snapshot() throws -> Object
@@ -16,7 +16,7 @@ typealias Object = [String: Any]
 extension Target {
   func cursorPacket() -> [Any]? { nil }
   func releaseInput() {}
-  func setHD(_ enabled: Bool) {}
+  func setHD(_ enabled: Bool, quality: Int?) {}
   func remoteInput(_ event: Object) throws { throw PilotError.read_only }
   func info() throws -> Object {
     guard let window = try snapshot()["window"] as? Object else { throw PilotError.stopped }
@@ -65,6 +65,37 @@ enum PilotError: String, Error {
     core = PilotCore(write: writable)
   }
 
+  private var modeChange: DesktopTarget.ModeChange?
+  private var quality: Int?
+  var onModeChange: (() -> Void)?
+  // A descriptor may be reused after reconnect. Invalidate outstanding grants
+  // whenever capture is reset, even if the new display has the same dimensions.
+  private var displayGeneration = UInt64.random(in: 1...UInt64.max)
+
+  func directInput(_ generation: UInt64, _ width: Int, _ height: Int, _ events: [Object]?) -> Bool {
+    guard let viewer = viewers.values.first(where: { $0.displayGeneration == generation }),
+      viewer.remoteControl, viewer.entireDesktop, !viewer.stopped,
+      let screen = viewer.target as? DesktopTarget else { return false }
+    guard let events, !viewer.displayPaused, !displayPaused, !stopped,
+      let last = viewer.previous, last.width == width, last.height == height,
+      ProcessInfo.processInfo.systemUptime - last.time < 3,
+      (1...8).contains(events.count) else {
+      screen.releaseInput()
+      return false
+    }
+    do {
+      for event in events {
+        guard let rect = try screen.info()["rect"] as? [Int], rect.count == 4,
+          rect[2] == width, rect[3] == height else { throw PilotError.stale_image }
+        try screen.remoteInput(event)
+      }
+      return true
+    } catch {
+      screen.releaseInput()
+      return false
+    }
+  }
+
   private var viewers: [Int32: LiveSession] = [:]
 
   // Only human LAN shares use this path. Each socket has independent image,
@@ -81,12 +112,16 @@ enum PilotError: String, Error {
       viewers[fd] = LiveSession(capture, write: false, pixelsOnly: true,
         remoteControl: remoteControl, entireDesktop: entireDesktop)
     }
+    viewers[fd]?.onModeChange = onModeChange
     return await viewers[fd]!.dispatch(request)
   }
 
   func removeViewer(_ fd: Int32) { viewers.removeValue(forKey: fd)?.stop() }
 
   func disconnect() {
+    displayGeneration = UInt64.random(in: 1...UInt64.max)
+    (target as? DesktopTarget)?.endCapture()
+    core.clearSurface()
     lastCursor = nil
     previous = nil
     target.releaseInput()
@@ -119,11 +154,11 @@ enum PilotError: String, Error {
   // Hold a live request across short hot-plug transitions. Keep the same
   // encoder sequence, but never reuse a delta or an input from the old screen.
   private func capture(hd: Bool) async throws -> CGImage {
-    let deadline = ProcessInfo.processInfo.systemUptime + 2.5
+    let deadline = ProcessInfo.processInfo.systemUptime + 4.5
     while !stopped {
       if !displayPaused {
         let source = target
-        source.setHD(hd)
+        source.setHD(hd, quality: quality)
         do {
           let image = try await source.grab()
           if !stopped, !displayPaused, source === target { return image }
@@ -140,6 +175,11 @@ enum PilotError: String, Error {
   func stop() {
     disconnect()
     stopped = true
+    for viewer in viewers.values { viewer.onModeChange = nil }
+    if let change = modeChange {
+      modeChange = nil
+      if change.restore() { onModeChange?() }
+    }
     for viewer in viewers.values { viewer.stop() }
     viewers.removeAll()
     core.reset()
@@ -188,7 +228,14 @@ enum PilotError: String, Error {
   private func pixels(_ req: Object) async throws -> Object {
     guard req["op"] as? String == "live" else { throw PilotError.read_only }
     let hd = entireDesktop && req["hd"] as? Bool == true
-    target.setHD(hd)
+    let requested = hd ? req["quality"] as? Int : nil
+    if quality != requested {
+      quality = requested
+      disconnect()
+      core.reset()
+      needsFullFrame = true
+    }
+    target.setHD(hd, quality: quality)
     var accepted: Bool?
     if let input = req["input"] {
       guard remoteControl else { throw PilotError.read_only }
@@ -201,30 +248,60 @@ enum PilotError: String, Error {
         let events = input as? [Object], (1...8).contains(events.count)
       {
         do {
+          let switching = events.contains { $0["kind"] as? String == "resolution" }
+          guard !switching || (entireDesktop && !displayPaused && events.count == 1)
+          else { throw PilotError.invalid_action }
           for event in events {
             guard !stopped, let rect = try target.info()["rect"] as? [Int], rect.count == 4,
               rect[2] == last.width, rect[3] == last.height else { throw PilotError.stale_image }
-            try target.remoteInput(event)
+            if switching {
+              guard let screen = target as? DesktopTarget, let onModeChange,
+                req["locked"] as? Bool != true else { throw PilotError.read_only }
+              if try screen.switchMode(event, change: &modeChange) { onModeChange() }
+            } else {
+              try target.remoteInput(event)
+            }
           }
           accepted = true
         } catch { accepted = false }
       }
     }
     if accepted == false { target.releaseInput() }
+    let fast = hd && req["fastDesktop"] as? Bool == true
+    if let screen = target as? DesktopTarget {
+      let run = fast && req["locked"] as? Bool != true &&
+        ProcessInfo.processInfo.environment["PILOT_STREAM"] != "0"
+      if !run && screen.continuous { screen.endCapture() }
+      screen.continuous = run
+    }
     let image = try await capture(hd: hd)
     guard !stopped else { throw PilotError.stopped }
-    guard image.width <= (hd ? 2560 : 1600), image.height <= (hd ? 1600 : 1200) else {
+    let uhd = hd && quality == 2160
+    guard image.width <= (uhd ? 3840 : hd ? 2560 : 1600),
+      image.height <= (uhd ? 2160 : hd ? 1600 : 1200) else {
       throw PilotError.unsupported_window_size
     }
-    let request: Object = ["op": "encode", "base": needsFullFrame ? NSNull() : (req["base"] ?? NSNull())]
-    var reply = try core.process(image, ["request": request])
+    var request: Object = ["op": "encode", "base": needsFullFrame ? NSNull() : (req["base"] ?? NSNull())]
+    if fast {
+      for key in ["fastDesktop", "motionCopy", "cacheBackground", "previewRepair", "compactPreview", "adaptiveMotion", "hardwarePreview"] {
+        request[key] = req[key] as? Bool == true
+      }
+    }
+    let reuse = fast && (target as? DesktopTarget)?.continuous == true
+    var reply = try core.process(image, ["request": request], reuseSurface: reuse)
     needsFullFrame = false
-    if entireDesktop { reply["desktop"] = true }
+    if entireDesktop {
+      reply["desktop"] = true
+      if req["locked"] as? Bool != true, let screen = target as? DesktopTarget {
+        reply["displayModes"] = screen.modeInfo(&modeChange)
+      }
+    }
     if remoteControl, let packet = reply["video"] as? Object, let seq = packet["seq"] as? NSNumber {
       previous = (seq.uint64Value, image.width, image.height, ProcessInfo.processInfo.systemUptime)
       reply["control"] = true
       if entireDesktop {
         reply["instant"] = true
+        if req["nativeController"] as? Bool == true { reply["displayGeneration"] = displayGeneration }
         reply["ime"] = true
         // Cursor state is independent of image deltas, even on a "same" frame.
         // Empty array explicitly resets a custom cursor. Omission means unchanged.

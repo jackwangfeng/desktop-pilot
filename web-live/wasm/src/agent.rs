@@ -13,7 +13,9 @@ mod region;
 use std::{os::unix::net::UnixStream, path::Path};
 trait Channel: Read + Write + Send {}
 impl<T: Read + Write + Send> Channel for T {}
+type LocalDispatch = Box<dyn FnMut(Value) -> io::Result<Value> + Send>;
 pub struct Agent {
+    local: Option<LocalDispatch>,
     socket: Option<BufReader<Box<dyn Channel>>>,
     bearer: Option<String>,
     decoder: Decoder,
@@ -64,8 +66,20 @@ impl Agent {
 
     fn with_channel(stream: impl Channel + 'static, bearer: Option<String>) -> Self {
         Self {
+            local: None,
             socket: Some(BufReader::new(Box::new(stream))),
             bearer,
+            decoder: Decoder::default(),
+            token: None,
+        }
+    }
+
+    /// Bind this agent to an in-process, single-window host for its lifetime.
+    pub fn local(dispatch: impl FnMut(Value) -> io::Result<Value> + Send + 'static) -> Self {
+        Self {
+            local: Some(Box::new(dispatch)),
+            socket: None,
+            bearer: None,
             decoder: Decoder::default(),
             token: None,
         }
@@ -89,8 +103,23 @@ impl Agent {
     }
 
     fn exchange(&mut self, mut msg: Value) -> io::Result<(String, usize)> {
+        if let Some(dispatch) = self.local.as_mut() {
+            let reply = dispatch(msg).inspect_err(|_| self.token = None)?;
+            return Ok((reply.to_string(), 0));
+        }
         if let Some(key) = &self.bearer {
-            if !matches!(msg["op"].as_str(), Some("live" | "invoke" | "set_text")) {
+            if !matches!(
+                msg["op"].as_str(),
+                Some(
+                    "live"
+                        | "invoke"
+                        | "set_text"
+                        | "list_windows"
+                        | "select_window"
+                        | "wait_event"
+                        | "handoff"
+                )
+            ) {
                 return Ok((json!({"ok":false,"error":"outside_scope"}).to_string(), 0));
             }
             msg["token"] = json!(key);
@@ -145,6 +174,9 @@ impl Agent {
 
     /// List windows exposed by the remote operator without changing capture.
     pub fn list_windows(&mut self) -> io::Result<Value> {
+        if self.is_lan() {
+            self.invalidate();
+        }
         self.command(json!({"op":"list_windows"}))
     }
 
@@ -173,6 +205,117 @@ impl Agent {
     pub fn focus_window(&mut self) -> io::Result<Value> {
         self.invalidate();
         self.command(json!({"op":"focus_window"}))
+    }
+
+    /// Fetch a single-use control lease without receiving or decoding a picture.
+    /// Keep the video sequence empty so a later image always starts from a full frame.
+    pub fn observe_controls(&mut self) -> io::Result<Value> {
+        self.control_exchange(json!({"op":"live","controls_only":true}))
+    }
+
+    /// Drop the local host or end the LAN grant, including future reconnects.
+    pub fn handoff(&mut self) -> io::Result<Value> {
+        self.invalidate();
+        if self.local.take().is_some() {
+            return Ok(json!({"ok":true,"revoked":true}));
+        }
+        if !self.is_lan() {
+            return Ok(json!({"ok":false,"error":"outside_scope"}));
+        }
+        let result = self.command(json!({"op":"handoff"}));
+        self.socket = None;
+        result
+    }
+
+    /// Wait at the host. The old lease is spent even on timeout.
+    pub fn wait_event(&mut self, args: &Value) -> io::Result<Value> {
+        let prior = self.token.take();
+        let baseline = self
+            .local
+            .is_some()
+            .then(|| (self.decoder.window.take(), self.decoder.controls.take()));
+        self.invalidate();
+        let Some(frame) = prior.filter(|f| args["frame"] == *f) else {
+            return Ok(json!({"ok":false,"error":"expired_frame"}));
+        };
+        let Some(ms @ 1..=4000) = args["timeout_ms"].as_u64() else {
+            return Ok(json!({"ok":false,"error":"invalid_timeout"}));
+        };
+        if !args.as_object().is_some_and(|o| o.len() == 2) {
+            return Ok(json!({"ok":false,"error":"invalid_arguments"}));
+        }
+        if let Some((window, controls)) = baseline {
+            let start = Instant::now();
+            let timeout = Duration::from_millis(ms);
+            let mut samples = 0u32;
+            loop {
+                let mut result = self.observe_controls()?;
+                samples += 1;
+                if result["ok"] != true {
+                    return Ok(result);
+                }
+                if self.decoder.window != window || self.decoder.controls != controls {
+                    result["event"] = json!(if self.decoder.window != window {
+                        "window_changed"
+                    } else {
+                        "controls_changed"
+                    });
+                    result["stats"]["samples"] = json!(samples);
+                    result["stats"]["ms"] = json!(start.elapsed().as_secs_f64() * 1000.);
+                    return Ok(result);
+                }
+                self.invalidate();
+                let left = timeout.saturating_sub(start.elapsed());
+                if left.is_zero() {
+                    return Ok(json!({"ok":false,"error":"timeout","samples":samples}));
+                }
+                thread::sleep(left.min(Duration::from_millis(65)));
+            }
+        }
+        if !self.is_lan() {
+            return Ok(json!({"ok":false,"error":"invalid_arguments"}));
+        }
+        self.control_exchange(json!({"op":"wait_event","frame":frame,"timeout_ms":ms}))
+    }
+
+    fn control_exchange(&mut self, req: Value) -> io::Result<Value> {
+        self.invalidate();
+        let start = Instant::now();
+        let (response, request_bytes) = self.exchange(req)?;
+        let msg: Value = serde_json::from_str(&response)?;
+        if msg["ok"] != true {
+            return Ok(json!({"ok":false,"error":msg["error"].as_str().unwrap_or("remote_error")}));
+        }
+        if msg["controls_only"] != true || msg.get("video").is_some() || msg["preview"] == true {
+            return Ok(json!({"ok":false,"error":"controls_only_unsupported"}));
+        }
+        let w = &msg["window"];
+        let valid = msg["frame"].as_str().is_some_and(|s| !s.is_empty())
+            && msg["controls"]
+                .as_array()
+                .is_some_and(|rows| rows.len() <= 512)
+            && w["xid"].as_u64().is_some_and(|id| id > 0)
+            && w["title"].is_string()
+            && w["rect"].as_array().is_some_and(|a| {
+                a.len() == 4
+                    && a.iter().all(Value::is_i64)
+                    && (1..=3840).contains(&a[2].as_i64().unwrap())
+                    && (1..=2160).contains(&a[3].as_i64().unwrap())
+            });
+        if !valid {
+            return Err(io::Error::other("invalid_control_snapshot"));
+        }
+        self.decoder.window = w.clone();
+        self.decoder.controls = msg["controls"].clone();
+        self.token = msg["frame"].as_str().map(str::to_owned);
+        let mut reply = json!({"ok":true,"frame":msg["frame"],"window":w,"controls":msg["controls"],
+            "stats":{"kind":"controls","bytes":response.len(),"video_bytes":0,"request":request_bytes,
+                "ms":start.elapsed().as_secs_f64()*1000.0}});
+        if let Some(event) = msg["event"].as_str() {
+            reply["event"] = json!(event);
+            reply["stats"]["samples"] = msg["samples"].clone();
+        }
+        Ok(reply)
     }
 
     pub fn observe(&mut self) -> io::Result<Observation> {
@@ -458,6 +601,41 @@ impl Agent {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controls_only_no_decoder_or_replay() {
+        let (local, remote) = UnixStream::pair().unwrap();
+        let mut agent = Agent::new(local).unwrap();
+        let handle = thread::spawn(move || {
+            let mut socket = BufReader::new(remote);
+            let mut line = String::new();
+            socket.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"op":"live","controls_only":true})
+            );
+            let response = json!({"ok":true,"controls_only":true,"frame":"one",
+                "window":{"title":"A","xid":1,"rect":[0,0,1,1]},
+                "controls":[{"id":"c0","enabled":true,"actions":["invoke"]}]});
+            writeln!(socket.get_mut(), "{response}").unwrap();
+            line.clear();
+            socket.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["frame"],
+                "one"
+            );
+            writeln!(socket.get_mut(), "{}", json!({"ok":true})).unwrap();
+        });
+        let meta = agent.observe_controls().unwrap();
+        assert_eq!(meta["stats"]["video_bytes"], 0);
+        assert_eq!(agent.decoder.seq, 0);
+        assert!(agent.act("one", "c0", "invoke", None).unwrap()["ok"] == true);
+        assert_eq!(
+            agent.act("one", "c0", "invoke", None).unwrap()["error"],
+            "expired_frame"
+        );
+        handle.join().unwrap();
+    }
 
     #[test]
     fn live_bases_and_window_changes() {

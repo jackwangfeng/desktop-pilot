@@ -35,6 +35,25 @@ MainActor.assumeIsolated {
   host.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
   let layout = DesktopTarget.Display.available()
   precondition(!layout.isEmpty)
+  let source = CGSize(width: 3840, height: 2160)
+  precondition(DesktopTarget.resolution(source,hd:true) == (2560,1440))
+  precondition(DesktopTarget.resolution(source,hd:true,quality:720) == (1280,720))
+  precondition(DesktopTarget.resolution(source,hd:true,quality:1080) == (1920,1080))
+  precondition(DesktopTarget.resolution(source,hd:true,quality:1440) == (2560,1440))
+  precondition(DesktopTarget.resolution(source,hd:true,quality:2160) == (3840,2160))
+  precondition(DesktopTarget.resolution(source,hd:false,quality:2160) == (1600,900))
+  precondition(DesktopTarget.resolution(CGSize(width:1920,height:1080),hd:true,quality:2160) == (1920,1080))
+  precondition(DesktopTarget.resolution(CGSize(width:2880,height:1800),hd:true,quality:1080) == (1728,1080))
+  for display in layout {
+    let now = DesktopTarget.Mode(native: CGDisplayCopyDisplayMode(display.id)!)
+    let modes = DesktopTarget.availableModes(display.id, current: now)
+    precondition(modes.first?.matches(now) == true && modes.count <= 64)
+    precondition(Set(modes.map(\.size)).count == modes.count)
+    precondition(modes.dropFirst().allSatisfy { $0.native.isUsableForDesktopGUI() })
+    let packet = DesktopTarget.modePacket(display, current: now, original: now.size, catalog: modes)
+    precondition(packet["output"] as? String == display.outputKind)
+    print("PASS: observed system modes",modes.map(\.size),display.outputKind,"without setting the display")
+  }
   precondition(DesktopTarget.Display.matchesCurrentLayout(Array(layout.reversed())))
   precondition(!DesktopTarget.Display.matchesCurrentLayout(Array(layout.dropLast())))
   precondition(!DesktopTarget.Display.matchesCurrentLayout(layout + [layout[0]]))
@@ -62,6 +81,37 @@ MainActor.assumeIsolated {
   host.stop()
   precondition(host.active == nil)
   print("PASS: desktop session survives minimize, Dock notifications and restore")
+
+  // Exercise only this test object, never lock the actual console.
+  for (control, optIn) in [(false,true), (true,false), (true,true)] {
+    host.allow.state = control ? .on : .off
+    let desktop = LiveSession(host.demo, write:false, pixelsOnly:true, remoteControl:control, entireDesktop:true)
+    host.active = desktop
+    host.observeDisplayChanges(automatic:true, lockControl:optIn)
+    @MainActor func notify(_ name:Notification.Name) { host.sessionChanged(Notification(name:name)) }
+    notify(Notification.Name("com.apple.screenIsLocked"))
+    precondition(host.active === desktop && desktop.displayPaused)
+    precondition(!host.permitsView(false))
+    precondition(host.permitsView(true) == (control && optIn))
+    // A system virtual display may claim it is awake while the console is blank.
+    precondition(host.shouldWakeDisplay(controller:true, asleep:false) == (control && optIn))
+    precondition(!host.shouldWakeDisplay(controller:false, asleep:true))
+    notify(NSWorkspace.willSleepNotification)
+    precondition(!host.shouldWakeDisplay(controller:true, asleep:true))
+    notify(NSWorkspace.sessionDidResignActiveNotification)
+    notify(NSWorkspace.didWakeNotification)
+    precondition(!host.permitsView(true))
+    notify(NSWorkspace.sessionDidBecomeActiveNotification)
+    precondition(host.permitsView(true) == (control && optIn))
+    notify(Notification.Name("com.apple.screenIsUnlocked"))
+    precondition(host.permitsView(false) && host.active === desktop)
+    precondition(!host.shouldWakeDisplay(controller:true, asleep:false))
+    precondition(host.shouldWakeDisplay(controller:true, asleep:true) == (control && optIn))
+    host.stop()
+    notify(NSWorkspace.didWakeNotification)
+    precondition(host.active == nil)
+  }
+  print("PASS: resident session, lock opt-in, observer isolation, wake, user switch and explicit stop")
 }
 
 MainActor.assumeIsolated {
@@ -73,6 +123,7 @@ MainActor.assumeIsolated {
       primary: primary)
   }
   let screen = panel(1), other = panel(2), virtual = panel(10, virtual: true)
+  precondition(virtual.outputKind == "headless" && screen.outputKind == "system")
   let resized = panel(1, width: 1280)
   precondition(screen.replacement(in: [], singleAtStart: true) == nil)
   precondition(screen.replacement(in: [virtual], singleAtStart: true) == virtual)
@@ -130,6 +181,20 @@ for p in peers:
   Task { @MainActor in
     let original = Demo()
     let session = LiveSession(original, write: false, pixelsOnly: true, remoteControl: true, entireDesktop: true)
+    let spectator = await session.view(42, ["op":"live"])
+    precondition(spectator["displayGeneration"] == nil)
+    session.removeViewer(42)
+    let controller: Object = ["op":"live", "nativeController":true]
+    let initial = await session.view(42, controller)
+    let generation = initial["displayGeneration"] as! UInt64
+    let next = await session.view(42, controller)
+    precondition(next["displayGeneration"] as? UInt64 == generation)
+    session.removeViewer(42)
+    let replacement = await session.view(42, controller)
+    precondition(replacement["displayGeneration"] as! UInt64 != generation)
+    precondition(!session.directInput(generation, 10, 10, [["kind":"move","x":1,"y":1]]))
+    session.removeViewer(42)
+    print("PASS: input generation is private, stable within a stream and revoked on descriptor reuse")
     let first = await session.dispatch(["op":"live"])
     let seq = (first["video"] as! Object)["seq"] as! NSNumber
     session.pauseDisplay()

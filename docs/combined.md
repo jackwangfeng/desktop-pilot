@@ -70,7 +70,7 @@ Rust 客户端用 control_base 确认上一次解码序号。服务端在更省�
 
 Mac 执行 `bash scripts/build-viewer.sh macos`，产物为 `viewer/build/macos/Build/Products/Release/DesktopPilot.app`。要测试内置双窗口，启动时设置 PILOT_SHOW_SHARE=1 并传入 --demo-session --demo-pair，然后在 Unix 客户端运行 `python3 tests/remote/mac_windows.py user@host`。该测试会修改演示窗口。
 
-Linux 交叉编译 Windows 版需要 Flutter、MinGW-w64、Wine、Xvfb 和 Rust GNU Windows 目标。以下命令使用与本地 Flutter 引擎匹配的发布包，测试版本为 Flutter 3.38.7。
+Linux 交叉编译 Windows 版需要 Flutter、MinGW-w64（含 C++ 编译器、静态 libstdc++ 和 libwinpthread）、NASM、Wine、Xvfb 和 Rust GNU Windows 目标。以下命令使用与本地 Flutter 引擎匹配的发布包，测试版本为 Flutter 3.38.7。
 
 ```bash
 rustup target add x86_64-pc-windows-gnu

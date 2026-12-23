@@ -1,0 +1,5 @@
+{
+  "goal": "Copy the visible six-digit ticket label into Ticket number, then press Verify once.",
+  "allow": {"set_text": ["Ticket number"], "invoke": ["Verify"]},
+  "expect": {"name": "Verified"}
+}

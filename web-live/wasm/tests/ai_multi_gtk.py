@@ -53,7 +53,10 @@ def receiver():
             status.set_text("Stored " + number)
             draw(320)
 
-    submit.connect("clicked", store)
+    if os.environ.get("PILOT_TEST_DELAY_RECEIPT") == "1":
+        submit.connect("clicked", lambda widget: GLib.timeout_add(600, store, widget))
+    else:
+        submit.connect("clicked", store)
     for widget in (entry, submit, status, canvas):
         box.add(widget)
     win.show_all()

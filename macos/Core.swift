@@ -1,4 +1,5 @@
 import CoreGraphics
+import Accelerate
 import Darwin
 import Foundation
 
@@ -48,6 +49,15 @@ final class PilotCore {
   private enum Failure: Error { case invalidSize, render, invalidResponse }
   private let handle: UnsafeMutableRawPointer?
   private let video = VideoContext()
+  // DesktopTarget reuses the exact immutable image between SCStream samples.
+  // A weak reference must not hold a capture surface past endCapture().
+  private weak var cachedSurface: CGImage?
+  private var cachedRGB: [UInt8]?
+
+  func clearSurface() {
+    cachedSurface = nil
+    cachedRGB = nil
+  }
 
   init(write: Bool) { handle = dp_new(write ? 1 : 0) }
   deinit { if let handle { dp_free(handle) } }
@@ -55,15 +65,26 @@ final class PilotCore {
   func reset() {
     if let handle { dp_reset(handle) }
     video.stream = nil
+    clearSurface()
   }
 
-  func process(_ image: CGImage, _ payload: [String: Any]) throws -> [String: Any] {
+  func process(_ image: CGImage, _ payload: [String: Any], reuseSurface: Bool = false) throws -> [String: Any] {
     guard let handle else { throw Failure.invalidResponse }
     var input = payload
     input["width"] = image.width
     input["height"] = image.height
     let json = try JSONSerialization.data(withJSONObject: input)
-    let bytes = try Self.rgb(image)
+    let bytes: [UInt8]
+    if reuseSurface, image === cachedSurface, let cachedRGB {
+      bytes = cachedRGB
+    } else {
+      clearSurface()
+      bytes = try Self.rgb(image)
+      if reuseSurface {
+        cachedSurface = image
+        cachedRGB = bytes
+      }
+    }
     video.image = image
     defer { video.finish() }
     let result = String(decoding: json, as: UTF8.self).withCString { text in
@@ -80,7 +101,7 @@ final class PilotCore {
       reply["ok"] is Bool
     else { throw Failure.invalidResponse }
     if let packet = reply["video"] as? [String: Any],
-      let kind = packet["kind"] as? String, kind != "hevc" && kind != "h264"
+      let kind = packet["kind"] as? String, kind != "hevc" && kind != "h264" && packet["hold"] as? Bool != true
     {
       video.stream = nil
     }
@@ -93,7 +114,7 @@ final class PilotCore {
   private static func rgb(_ image: CGImage) throws -> [UInt8] {
     let w = image.width
     let h = image.height
-    guard w > 0, h > 0, w <= 2560, h <= 1600 else { throw Failure.invalidSize }
+    guard w > 0, h > 0, w <= 3840, h <= 2160 else { throw Failure.invalidSize }
     let flags = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
     guard
       let ctx = CGContext(
@@ -104,13 +125,13 @@ final class PilotCore {
     ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
     ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
     ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-    let pixels = data.assumingMemoryBound(to: UInt8.self)
     var bytes = [UInt8](repeating: 0, count: w * h * 3)
-    for i in 0..<(w * h) {
-      bytes[i * 3] = pixels[i * 4]
-      bytes[i * 3 + 1] = pixels[i * 4 + 1]
-      bytes[i * 3 + 2] = pixels[i * 4 + 2]
+    var source = vImage_Buffer(data: data, height: UInt(h), width: UInt(w), rowBytes: w * 4)
+    let status = bytes.withUnsafeMutableBytes { out in
+      var dest = vImage_Buffer(data: out.baseAddress, height: UInt(h), width: UInt(w), rowBytes: w * 3)
+      return vImageConvert_RGBA8888toRGB888(&source, &dest, vImage_Flags(kvImageNoFlags))
     }
+    guard status == kvImageNoError else { throw Failure.render }
     return bytes
   }
 }

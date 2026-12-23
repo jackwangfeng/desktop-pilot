@@ -1,18 +1,18 @@
 import 'package:flutter/material.dart';
+import 'pilot_theme.dart';
 import 'package:flutter/services.dart';
 
 import 'pilot_logo.dart';
+import 'contacts.dart';
+import 'contact_widgets.dart';
 import 'pilot_about.dart';
 
-const _blue = Color(0xff205fe3);
-const _ink = Color(0xff192941);
-const _muted = Color(0xff586b86);
-const _line = Color(0xffdce4ef);
-const _soft = Color(0xfff2f6fd);
-const _green = Color(0xff098469);
-const _shape = RoundedRectangleBorder(
-  borderRadius: BorderRadius.all(Radius.circular(9)),
-);
+const _blue = PilotColors.blue;
+const _ink = PilotColors.ink;
+const _muted = PilotColors.muted;
+const _line = PilotColors.line;
+const _soft = PilotColors.soft;
+const _green = PilotColors.green;
 
 /// Desktop connection manager. Remote credentials remain owned by the shell.
 class ConnectionHome extends StatefulWidget {
@@ -27,6 +27,7 @@ class ConnectionHome extends StatefulWidget {
     required this.onDeselect,
     required this.onConnect,
     required this.hosts,
+    this.contacts,
     required this.canResume,
     required this.onSelect,
     required this.onRemove,
@@ -41,6 +42,7 @@ class ConnectionHome extends StatefulWidget {
   final FocusNode fieldFocus;
   final VoidCallback onDeselect, onConnect;
   final List<String> hosts;
+  final ContactBook? contacts;
   final bool Function(String) canResume;
   final ValueChanged<String> onSelect, onRemove;
   final Widget? sharing, transfer;
@@ -53,33 +55,6 @@ class _ConnectionHomeState extends State<ConnectionHome> {
   bool grid = true;
   bool reveal = false;
   bool get viewerOnly => widget.sharing == null;
-
-  static final _theme = ThemeData(
-    fontFamily: 'Roboto',
-    colorScheme: const ColorScheme.light(
-      primary: _blue,
-      onSurface: _ink,
-      surface: Colors.white,
-      outline: _line,
-    ),
-    dividerColor: _line,
-    iconTheme: const IconThemeData(color: _muted, size: 20),
-    filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        shape: _shape,
-        minimumSize: const Size(120, 44),
-        textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
-      ),
-    ),
-    outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
-        shape: _shape,
-        minimumSize: const Size(120, 44),
-        side: const BorderSide(color: Color(0xffc0cff0)),
-        backgroundColor: Colors.white,
-      ),
-    ),
-  );
 
   @override
   void initState() {
@@ -304,11 +279,40 @@ class _ConnectionHomeState extends State<ConnectionHome> {
       ? '${host.substring(0, 3)} ${host.substring(3, 6)} ${host.substring(6)}'
       : host;
 
+  bool _favoritesOnly = false;
+  String? _group;
+
+  Future<void> _edit([String? host]) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => ContactEditor(book: widget.contacts!, host: host),
+    );
+    if (!mounted || saved != true) return;
+    setState(() {
+      _group = null;
+      _favoritesOnly = false;
+    });
+  }
+
+  void _favorite(String host, Contact entry) {
+    if (widget.contacts!.save(host, entry.toggleFavorite())) {
+      setState(() {});
+      return;
+    }
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('收藏失败，请检查通讯录容量和写入权限。')));
+  }
+
   Widget _peer(String host, double width) {
     final resume = widget.canResume(host);
+    final entry = widget.contacts?[host] ?? const Contact();
+    final editable = widget.contacts != null && contactTarget(host);
     return SizedBox(
+      key: ValueKey(host),
       width: width,
       child: Material(
+        color: Colors.white,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(12)),
           side: BorderSide(color: _line),
@@ -318,53 +322,105 @@ class _ConnectionHomeState extends State<ConnectionHome> {
           onTap: () => widget.onSelect(host),
           hoverColor: _soft,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 16, 6, 16),
-            child: Row(
+            padding: EdgeInsets.fromLTRB(12, 12, 6, editable ? 4 : 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (width >= 230) ...[
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: _soft,
-                      borderRadius: BorderRadius.circular(10),
+                Row(
+                  children: [
+                    if (width >= 300) ...[
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: _soft,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.desktop_windows_rounded,
+                          color: _blue,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            entry.alias.isEmpty ? _display(host) : entry.alias,
+                            maxLines: 1,
+                            style: const TextStyle(
+                              color: _ink,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 15,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 4),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              entry.alias.isNotEmpty
+                                  ? _display(host)
+                                  : resume
+                                  ? '重新连接'
+                                  : host.contains('.') && !host.contains(':')
+                                  ? '旧记录 · 确认端口'
+                                  : '点击连接',
+                              style: const TextStyle(
+                                color: _muted,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    child: const Icon(
-                      Icons.desktop_windows_rounded,
-                      color: _blue,
-                      size: 23,
+                    IconButton(
+                      tooltip: '移除设备',
+                      onPressed: () => widget.onRemove(host),
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                    ),
+                  ],
+                ),
+                if (entry.group.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      entry.group,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: pilotNote.copyWith(color: _blue),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                ],
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                if (editable)
+                  Row(
                     children: [
-                      Text(
-                        _display(host),
-                        style: const TextStyle(
-                          color: _ink,
-                          fontWeight: FontWeight.w600,
-                          fontSize: 15,
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: ContactStatus(host: host),
                         ),
-                        overflow: TextOverflow.ellipsis,
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        resume ? '重新连接' : '需要重新验证',
-                        style: TextStyle(
-                          color: resume ? _green : _muted,
-                          fontSize: 12,
+                      IconButton(
+                        tooltip: entry.favorite ? '取消收藏' : '收藏设备',
+                        onPressed: () => _favorite(host, entry),
+                        icon: Icon(
+                          entry.favorite
+                              ? Icons.star_rounded
+                              : Icons.star_border_rounded,
+                          color: entry.favorite ? _blue : _muted,
+                          size: 20,
                         ),
+                      ),
+                      IconButton(
+                        tooltip: '编辑设备',
+                        onPressed: () => _edit(host),
+                        icon: const Icon(Icons.edit_outlined, size: 17),
                       ),
                     ],
                   ),
-                ),
-                IconButton(
-                  tooltip: '移除设备',
-                  onPressed: () => widget.onRemove(host),
-                  icon: const Icon(Icons.close_rounded, size: 18),
-                ),
               ],
             ),
           ),
@@ -374,20 +430,40 @@ class _ConnectionHomeState extends State<ConnectionHome> {
   }
 
   Widget _history(double width) {
-    final empty = widget.hosts.isEmpty;
+    final book = widget.contacts;
+    final groups = book?.groups ?? const <String>[];
+    final all = {...widget.hosts, ...?book?.hosts};
+    final empty = all.isEmpty;
+    final filtered = all.where(
+      (h) => !groups.contains(_group) || book?[h]?.group == _group,
+    );
+    final visible = [
+      ...filtered.where((h) => book?[h]?.favorite == true),
+      if (!_favoritesOnly) ...filtered.where((h) => book?[h]?.favorite != true),
+    ];
     final count = grid ? ((width + 12) / 252).floor().clamp(1, 3) : 1;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            const Icon(Icons.history_rounded, size: 20, color: _blue),
+            Icon(
+              book == null ? Icons.history_rounded : Icons.devices_rounded,
+              size: 20,
+              color: _blue,
+            ),
             const SizedBox(width: 8),
-            const Text(
-              '最近连接',
-              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+            Text(
+              book == null ? '最近连接' : '设备通讯录',
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
             ),
             const Spacer(),
+            if (book != null)
+              IconButton(
+                tooltip: '添加设备',
+                onPressed: () => _edit(),
+                icon: const Icon(Icons.add_rounded, color: _blue),
+              ),
             if (!empty && width >= 492)
               for (final option in [true, false])
                 IconButton(
@@ -402,6 +478,38 @@ class _ConnectionHomeState extends State<ConnectionHome> {
                 ),
           ],
         ),
+        if (book != null && !empty) ...[
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              FilterChip(
+                selected: _favoritesOnly,
+                label: const Text('收藏'),
+                onSelected: (v) => setState(() => _favoritesOnly = v),
+              ),
+              if (groups.isNotEmpty)
+                PopupMenuButton<String>(
+                  tooltip: '按分组筛选',
+                  onSelected: (value) =>
+                      setState(() => _group = value.isEmpty ? null : value),
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: '', child: Text('全部分组')),
+                    for (final group in groups)
+                      PopupMenuItem(value: group, child: Text(group)),
+                  ],
+                  child: Chip(
+                    label: Text(
+                      groups.contains(_group) ? _group! : '全部分组',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    avatar: const Icon(Icons.expand_more, size: 16),
+                  ),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 14),
         if (empty)
           Container(
@@ -426,12 +534,14 @@ class _ConnectionHomeState extends State<ConnectionHome> {
               ],
             ),
           )
+        else if (visible.isEmpty)
+          const Text('没有匹配的设备，请调整筛选条件。', style: pilotNote)
         else
           Wrap(
             spacing: 12,
             runSpacing: 12,
             children: [
-              for (final host in widget.hosts)
+              for (final host in visible)
                 _peer(host, (width - 12 * (count - 1)) / count),
             ],
           ),
@@ -492,125 +602,122 @@ class _ConnectionHomeState extends State<ConnectionHome> {
   );
 
   @override
-  Widget build(BuildContext context) => Theme(
-    data: _theme,
-    child: Material(
-      color: Colors.white,
-      child: SafeArea(
-        child: Column(
-          children: [
-            Container(
-              height: 62,
-              padding: const EdgeInsets.symmetric(horizontal: 22),
-              decoration: const BoxDecoration(
-                border: Border(bottom: BorderSide(color: _line)),
-              ),
-              child: LayoutBuilder(
-                builder: (_, bounds) => Row(
-                  children: [
-                    const PilotLogo(35),
-                    const SizedBox(width: 10),
-                    const Expanded(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          'DesktopPilot',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -.4,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (bounds.maxWidth >= 386)
-                      TextButton.icon(
-                        onPressed: () => showPilotAbout(context),
-                        icon: const Icon(Icons.info_outline_rounded, size: 18),
-                        label: const Text('关于 DesktopPilot'),
-                      )
-                    else
-                      IconButton(
-                        tooltip: '关于 DesktopPilot',
-                        color: _blue,
-                        onPressed: () => showPilotAbout(context),
-                        icon: const Icon(Icons.info_outline_rounded),
-                      ),
-                  ],
-                ),
-              ),
+  Widget build(BuildContext context) => Material(
+    color: Colors.white,
+    child: SafeArea(
+      child: Column(
+        children: [
+          Container(
+            height: 62,
+            padding: const EdgeInsets.symmetric(horizontal: 22),
+            decoration: const BoxDecoration(
+              border: Border(bottom: BorderSide(color: _line)),
             ),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (_, constraints) {
-                  if (constraints.maxWidth < 740) {
-                    return SingleChildScrollView(
-                      child: Column(
-                        children: [
-                          _remote(false),
-                          ColoredBox(color: _soft, child: _local(false)),
-                        ],
-                      ),
-                    );
-                  }
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Container(
-                        width: (constraints.maxWidth * .28).clamp(276, 338),
-                        decoration: const BoxDecoration(
-                          color: _soft,
-                          border: Border(right: BorderSide(color: _line)),
-                        ),
-                        child: SingleChildScrollView(child: _local(true)),
-                      ),
-                      Expanded(
-                        child: SingleChildScrollView(child: _remote(true)),
-                      ),
-                    ],
-                  );
-                },
-              ),
-            ),
-            Container(
-              height: 38,
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              decoration: const BoxDecoration(
-                color: Color(0xfff8fafd),
-                border: Border(top: BorderSide(color: _line)),
-              ),
-              child: Row(
+            child: LayoutBuilder(
+              builder: (_, bounds) => Row(
                 children: [
-                  Icon(
-                    Icons.circle,
-                    size: 9,
-                    color: widget.active ? _green : const Color(0xff8c9eb7),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      viewerOnly
-                          ? '仅查看'
-                          : widget.active
-                          ? '正在共享本机'
-                          : '本机未共享',
-                      style: TextStyle(
-                        color: widget.active ? _green : _muted,
-                        fontSize: 12,
+                  const PilotLogo(35),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'DesktopPilot',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -.4,
+                        ),
                       ),
                     ),
                   ),
-                  if (MediaQuery.sizeOf(context).width >= 480)
-                    const Text(
-                      '连接记录不保存密码或邀请链接',
-                      style: TextStyle(color: _muted, fontSize: 12),
+                  if (bounds.maxWidth >= 386)
+                    TextButton.icon(
+                      onPressed: () => showPilotAbout(context),
+                      icon: const Icon(Icons.info_outline_rounded, size: 18),
+                      label: const Text('关于 DesktopPilot'),
+                    )
+                  else
+                    IconButton(
+                      tooltip: '关于 DesktopPilot',
+                      color: _blue,
+                      onPressed: () => showPilotAbout(context),
+                      icon: const Icon(Icons.info_outline_rounded),
                     ),
                 ],
               ),
             ),
-          ],
-        ),
+          ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (_, constraints) {
+                if (constraints.maxWidth < 740) {
+                  return SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        _remote(false),
+                        ColoredBox(color: _soft, child: _local(false)),
+                      ],
+                    ),
+                  );
+                }
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      width: (constraints.maxWidth * .28).clamp(276, 338),
+                      decoration: const BoxDecoration(
+                        color: _soft,
+                        border: Border(right: BorderSide(color: _line)),
+                      ),
+                      child: SingleChildScrollView(child: _local(true)),
+                    ),
+                    Expanded(
+                      child: SingleChildScrollView(child: _remote(true)),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+          Container(
+            height: 38,
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            decoration: const BoxDecoration(
+              color: Color(0xfff8fafd),
+              border: Border(top: BorderSide(color: _line)),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.circle,
+                  size: 9,
+                  color: widget.active ? _green : const Color(0xff8c9eb7),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    viewerOnly
+                        ? '仅查看'
+                        : widget.active
+                        ? '正在共享本机'
+                        : '本机未共享',
+                    style: TextStyle(
+                      color: widget.active ? _green : _muted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+                if (MediaQuery.sizeOf(context).width >= 480)
+                  const Text(
+                    '移除设备将同时清除已保存的密码',
+                    style: TextStyle(color: _muted, fontSize: 12),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     ),
   );

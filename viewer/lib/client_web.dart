@@ -1,3 +1,4 @@
+import 'display_modes.dart';
 import 'dart:js_interop';
 import 'client_raw.dart';
 import 'dart:convert';
@@ -27,7 +28,7 @@ class _Session extends MouseCursorSession {
 external JSPromise<_WebSession> _open();
 
 extension type _WebSession(JSObject _) implements JSObject {
-  external JSPromise<_Frame> read(JSNumber? base, String input);
+  external JSPromise<_Frame> read(JSNumber? base, String input, int quality);
   external bool startAudio();
   external void stopAudio();
   external void reset();
@@ -43,6 +44,7 @@ extension type _Frame(JSObject _) implements JSObject {
   external bool? get clipboard;
   external String? get clipText;
   external bool get control;
+  external String? get displayModes;
   external bool get desktop;
   external bool get instant;
   external bool get ime;
@@ -55,7 +57,14 @@ extension type _Frame(JSObject _) implements JSObject {
 }
 
 class PilotTransport {
+  (int, int)? get stages => null;
+  bool get independentInput => false;
+  Future<void> sendInput(int base, List<Map<String, Object>> events) =>
+      throw UnsupportedError('no_input_lane');
+  int quality = 0;
   set followCopies(bool value) {}
+  set allowPrefetch(bool value) {}
+  bool get prefetched => false;
   _WebSession? _session;
   _Pointer? _pointer;
   bool _closed = false;
@@ -69,7 +78,7 @@ class PilotTransport {
       throw StateError('closed');
     }
     final f = await session
-        .read(base?.toJS, input.isEmpty ? '' : jsonEncode(input))
+        .read(base?.toJS, input.isEmpty ? '' : jsonEncode(input), quality)
         .toDart;
     if (_pointer?.value != f.cursor) {
       _pointer = f.cursor.isEmpty ? null : _Pointer(f.cursor);
@@ -88,6 +97,9 @@ class PilotTransport {
       clipText: f.clipText,
       control: f.control,
       desktop: f.desktop,
+      displayModes: f.displayModes == null
+          ? null
+          : DisplayModes.parse(jsonDecode(f.displayModes!)),
       instant: f.instant,
       ime: f.ime,
       pointer: _pointer,

@@ -1,5 +1,11 @@
 //! CLI uses the same Agent as MCP, without a model, GUI or MCP runtime.
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "pilot-cli/desktop.rs"]
+mod desktop;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "pilot-cli/local.rs"]
+mod local;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "pilot-cli/targets.rs"]
 mod targets;
 
@@ -13,15 +19,23 @@ use {
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::io::Result<()> {
     use std::{env, fs::OpenOptions};
-    let mut args = env::args().skip(1);
+    let mut args = env::args().skip(1).collect::<Vec<_>>().into_iter();
     let socket = args.next().unwrap_or_default();
     if socket.is_empty() || socket == "--help" {
         println!(
-            "pilot-cli SOCKET|--invite-stdin [observe [new.png] | list_windows | session]\npilot-cli --invites-stdin session (invitation array first, then explicit target per command)\nSession reads one JSON object per line. Use list_windows, select_window with xid (capture only), or focus_window (raise selected). Use wait_for with name, optional role, stable_ms and timeout_ms for one enabled control. Use wait_change for pixel changes since the last observation. Use locate with base and template to find a unique image crop. Use release to forget the current frame. Use observe before invoke or set_text with frame, id and optional value. Use act_and_wait with action, frame, id and expect (name, optional role, stable_ms, timeout_ms) for single dispatch and outcome verification. Type quit to exit."
+            "pilot-cli --local list_displays\npilot-cli --local desktop [--display KEY] [--write] session (observe, move, click, drag, scroll, handoff)\npilot-cli --local list_windows\npilot-cli --local XID [--write] session\npilot-cli --local XID observe [new.png]\npilot-cli SOCKET|--invite-stdin [observe [new.png] | list_windows | session]\npilot-cli --invites-stdin session (invitation array first, then explicit target per command)\nSession reads one JSON object per line. Use list_windows, select_window with xid (capture only), or focus_window (raise selected). Use wait_for with name, optional role, stable_ms and timeout_ms for one enabled control. Use wait_event with frame and timeout_ms (1-4000) for host-side control changes, handoff to revoke the AI invitation. Use wait_change for pixel changes since the last observation. Use locate with base and template to find a unique image crop. Use release to forget the current frame. Use observe before invoke or set_text with frame, id and optional value. Use act_and_wait with action, frame, id and expect (name, optional role, stable_ms, timeout_ms) for single dispatch and outcome verification. Type quit to exit."
         );
         return Ok(());
     }
     let mut input = io::stdin().lock();
+    if socket == "--local"
+        && matches!(
+            args.as_slice().first().map(String::as_str),
+            Some("desktop" | "list_displays")
+        )
+    {
+        return desktop::run(args.as_slice(), input);
+    }
     if socket == "--invites-stdin" {
         if args.next().as_deref() != Some("session") || args.next().is_some() {
             return Err(io::Error::other("expected --invites-stdin session"));
@@ -29,7 +43,18 @@ fn main() -> std::io::Result<()> {
         let mut targets = targets::Targets::read(&mut input)?;
         return session(input, |req| Ok(targets.dispatch(req)));
     }
-    let mut client = Agent::from_source(socket.as_ref(), &mut input)?;
+    let mut client = if socket == "--local" {
+        let Some(client) = local::start(args.as_slice())? else {
+            return Ok(());
+        };
+        args.next();
+        if args.as_slice().first().map(String::as_str) == Some("--write") {
+            args.next();
+        }
+        client
+    } else {
+        Agent::from_source(socket.as_ref(), &mut input)?
+    };
     let mut observe = |file: Option<String>| -> io::Result<()> {
         let obs = client.observe()?;
         if let Some(path) = file {
@@ -81,15 +106,26 @@ fn command(client: &mut Agent, req: Value) -> io::Result<Value> {
                 None => json!({"ok":false,"error":"invalid_xid"}),
             }
         }
-        Some(op @ ("wait_for" | "wait_change" | "locate")) => {
+        Some("handoff") if req.as_object().is_some_and(|o| o.len() == 1) => client.handoff()?,
+        Some(op @ ("wait_for" | "wait_change" | "locate" | "wait_event")) => {
             let mut query = req.clone();
             query.as_object_mut().unwrap().remove("op");
-            if op == "locate" {
+            if op == "wait_event" {
+                client.wait_event(&query)?
+            } else if op == "locate" {
                 client.locate(&query)?
             } else if op == "wait_for" {
                 client.wait_for(&query)?
             } else {
                 client.wait_change(&query)?
+            }
+        }
+        Some("observe") if req.get("controls_only").is_some() => {
+            if req["controls_only"] != true || req["image"] == true {
+                client.release();
+                json!({"ok":false,"error":"invalid_arguments"})
+            } else {
+                client.observe_controls()?
             }
         }
         Some("observe") => {

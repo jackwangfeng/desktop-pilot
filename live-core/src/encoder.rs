@@ -1,8 +1,29 @@
 //! Ordered RGB stream. The only reference for a lossless patch is a lossless frame.
+#[cfg(any(windows, target_os = "macos"))]
+mod motion;
+#[cfg(any(windows, target_os = "macos"))]
+mod preview;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
+
+// Keep the same wire digest. The Windows VM may have AVX2 but no SHA extensions.
+fn frame_digest(rgb: &[u8]) -> String {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        use std::fmt::Write;
+        let digest = ring::digest::digest(&ring::digest::SHA256, rgb);
+        let mut out = String::with_capacity(64);
+        for byte in digest.as_ref() {
+            write!(out, "{byte:02x}").unwrap();
+        }
+        out
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    format!("{:x}", Sha256::digest(rgb))
+}
 
 #[derive(Default)]
 pub struct Encoder {
@@ -10,6 +31,17 @@ pub struct Encoder {
     size: [usize; 2],
     previous: Vec<u8>,
     digest: String,
+    fast: bool,
+    preview: bool,
+    #[cfg(any(windows, target_os = "macos"))]
+    large_at: Option<Instant>,
+    #[cfg(any(windows, target_os = "macos"))]
+    anchor: Vec<u8>,
+    // HD6 keeps one exact reference only while lossy frames are on screen.
+    #[cfg(any(windows, target_os = "macos"))]
+    repair_base: Vec<u8>,
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) compact_preview: bool,
     sampled: Option<Instant>,
     motion: bool,
     codec: Option<&'static str>,
@@ -109,22 +141,54 @@ impl Changes {
     fn desktop_boxes(old: &[u8], new: &[u8], w: usize, h: usize) -> Vec<Rect> {
         const TILE: usize = 32;
         let mut out: Vec<Rect> = Vec::new();
-        let mut dirty = vec![false; w.div_ceil(TILE)];
-        for top in (0..h).step_by(TILE) {
-            let bottom = (top + TILE).min(h);
-            dirty.fill(false);
-            for y in top..bottom {
-                let range = y * w * 3..(y + 1) * w * 3;
-                let (a, b) = (&old[range.clone()], &new[range]);
-                if a != b {
-                    for (slot, (x, z)) in dirty
-                        .iter_mut()
-                        .zip(a.chunks(TILE * 3).zip(b.chunks(TILE * 3)))
-                    {
-                        *slot = *slot || x != z;
+        // Compare independent 32-row bands, then merge in raster order so
+        // scheduling cannot change strip layout or the protocol's 32-box cap.
+        const COLUMNS: usize = 3840 / TILE;
+        let row = w * 3;
+        let scan = |(a, b): (&[u8], &[u8])| {
+            let mut dirty = [false; COLUMNS];
+            if a != b {
+                for (x, y) in a.chunks_exact(row).zip(b.chunks_exact(row)) {
+                    if x != y {
+                        for (slot, (u, v)) in dirty
+                            .iter_mut()
+                            .zip(x.chunks(TILE * 3).zip(y.chunks(TILE * 3)))
+                        {
+                            *slot = *slot || u != v;
+                        }
                     }
                 }
             }
+            dirty
+        };
+        #[cfg(not(windows))]
+        let rows: Vec<[bool; COLUMNS]> = Vec::new();
+        #[cfg(windows)]
+        let mut rows = Vec::new();
+        #[cfg(windows)]
+        if old.len() >= 3_000_000 {
+            use rayon::prelude::*;
+            old.par_chunks(row * TILE)
+                .zip(new.par_chunks(row * TILE))
+                .with_min_len(6)
+                .map(scan)
+                .collect_into_vec(&mut rows);
+        }
+        // If fragmented changes exceed the protocol limit, bound each
+        // horizontal band separately instead of transmitting the whole screen.
+        let mut bands = [None::<Rect>; 32];
+        let band_rows = h.div_ceil(TILE).div_ceil(32) * TILE;
+        for top in (0..h).step_by(TILE) {
+            let bottom = (top + TILE).min(h);
+            let local;
+            let flags = if let Some(flags) = rows.get(top / TILE) {
+                flags
+            } else {
+                let range = top * row..bottom * row;
+                local = scan((&old[range.clone()], &new[range]));
+                &local
+            };
+            let dirty = &flags[..w.div_ceil(TILE)];
             let mut i = 0;
             while i < dirty.len() {
                 if !dirty[i] {
@@ -136,6 +200,18 @@ impl Changes {
                     i += 1;
                 }
                 let right = (i * TILE).min(w);
+                let band = bands[top / band_rows].get_or_insert(Rect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                });
+                band.left = band.left.min(left);
+                band.right = band.right.max(right);
+                band.bottom = bottom;
+                if out.len() > 32 {
+                    continue;
+                }
                 if let Some(r) = out
                     .iter_mut()
                     .rev()
@@ -149,16 +225,11 @@ impl Changes {
                         right,
                         bottom,
                     });
-                    if out.len() > 32 {
-                        return vec![Rect {
-                            left: 0,
-                            top: 0,
-                            right: w,
-                            bottom: h,
-                        }];
-                    }
                 }
             }
+        }
+        if out.len() > 32 {
+            out = bands.into_iter().flatten().collect();
         }
         // Collapse a near-solid moving window to one PNG instead of several
         // narrow strips when padding adds no more than 10 percent.
@@ -240,6 +311,344 @@ impl Encoder {
         self.seq
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
+    fn begin_preview(&mut self, rgb: &[u8], repair: bool, checksum: &str) {
+        if repair && !self.preview {
+            self.repair_base = std::mem::take(&mut self.previous);
+        }
+        self.previous.resize(rgb.len(), 0);
+        self.previous.copy_from_slice(rgb);
+        self.preview = true;
+        self.digest = checksum.to_owned();
+    }
+
+    // HD2 uses a PNG keyframe, then independently bounded RGB strips.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn encode_fast(
+        &mut self,
+        rgb: &[u8],
+        width: usize,
+        height: usize,
+        base: Option<u64>,
+    ) -> Result<Value, &'static str> {
+        self.encode_motion(
+            rgb, width, height, base, false, false, false, false, None, None,
+        )
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_motion(
+        &mut self,
+        rgb: &[u8],
+        width: usize,
+        height: usize,
+        base: Option<u64>,
+        motion: bool,
+        adaptive: bool,
+        cache: bool,
+        repair: bool,
+        damage: Option<[usize; 4]>,
+        video: Option<&mut crate::Video<'_>>,
+    ) -> Result<Value, &'static str> {
+        use rayon::prelude::*;
+        let mut copy = None;
+        let mut restored = Vec::new();
+        if !(1..=3840).contains(&width) || !(1..=2160).contains(&height) {
+            return Err("unsupported_window_size");
+        }
+        if rgb.len() != width * height * 3 {
+            return Err("expected_rgb");
+        }
+        let seq = self.seq.checked_add(1).ok_or("sequence_overflow")?;
+        let size = [width, height];
+        let continuous = self.fast && base == Some(self.seq) && size == self.size;
+        let mut kind = "full";
+        let mut blocks = vec![];
+        if !continuous || !repair {
+            self.repair_base = Vec::new();
+        }
+        let mut repairing = false;
+        if continuous && !self.preview && self.previous == rgb {
+            kind = "same";
+        } else {
+            let hash = || {
+                blake3::Hasher::new()
+                    .update_rayon(rgb)
+                    .finalize()
+                    .to_hex()
+                    .to_string()
+            };
+            if continuous {
+                kind = "patch";
+                // DXGI's exact bounds avoid tile padding around moving windows.
+                // Hints never determine which pixels are actually transmitted.
+                let hint =
+                    damage.filter(|&[l, t, r, b]| l < r && t < b && r <= width && b <= height);
+                let motion = motion && !self.preview;
+                let mut find_changes = || {
+                    if motion && let Some([left, top, right, bottom]) = hint {
+                        copy = motion::predict(
+                            &mut self.previous,
+                            rgb,
+                            width,
+                            &[Rect {
+                                left,
+                                top,
+                                right,
+                                bottom,
+                            }],
+                        );
+                    }
+                    let mut boxes = if motion && hint.is_none() {
+                        let candidates = Changes::desktop_boxes(&self.previous, rgb, width, height);
+                        copy = motion::predict(&mut self.previous, rgb, width, &candidates);
+                        Some(candidates)
+                    } else {
+                        None
+                    };
+                    if let Some(rect) = copy {
+                        if cache && self.anchor.len() == rgb.len() {
+                            restored =
+                                motion::restore(&self.anchor, &mut self.previous, rgb, width, rect);
+                        }
+                        boxes = None;
+                    }
+                    boxes.unwrap_or_else(|| {
+                        Changes::desktop_boxes(&self.previous, rgb, width, height)
+                    })
+                };
+                // Windows DXGI supplies damage on moving desktops. Overlap the
+                // full-frame checksum with prediction and residual scans. Only
+                // previous is mutated, and hints never restrict verification.
+                // Avoid speculative hashing for broad preview candidates.
+                let parallel = cfg!(windows)
+                    && motion
+                    && video.is_none()
+                    && rgb.len() >= 3_000_000
+                    && hint.is_some_and(|[l, t, r, b]| {
+                        !adaptive || (r - l) * (b - t) * 3 < width * height
+                    });
+                let (early, mut boxes) = if parallel {
+                    let (digest, boxes) = rayon::join(hash, find_changes);
+                    (Some(digest), boxes)
+                } else {
+                    (None, find_changes())
+                };
+                let area = boxes.iter().map(|r| r.area()).sum::<usize>();
+                // A duplicate sample between two refreshes is not a stop.
+                // Only substantial motion renews this grace period. Otherwise
+                // a blinking caret could keep the desktop lossy indefinitely.
+                let settling = |last: Option<Instant>| {
+                    self.preview && last.is_some_and(|t| t.elapsed() < Duration::from_millis(85))
+                };
+                let keep_avc = self.codec == Some("h264") && settling(self.sampled);
+                let keep_jpeg = self.codec.is_none() && settling(self.large_at);
+                // Reuse the verified preview without extending its deadline.
+                if repair && (keep_jpeg || (keep_avc && video.is_some())) && self.previous == rgb {
+                    self.seq = seq;
+                    return Ok(
+                        json!({"seq":seq,"base":base,"size":size,"kind":"same","hold":true,"blake3":self.digest,"blocks":[]}),
+                    );
+                }
+                let broad = area >= width * height / 8 && rgb != self.previous;
+                // Predictable translations stay lossless. Video is useful for
+                // sustained broad changes where a rectangle copy did not work.
+                if let Some(encode) = video
+                    && copy.is_none()
+                    && (broad || keep_avc)
+                    && width % 2 == 0
+                    && height % 2 == 0
+                    && self.retry_after.is_none_or(|t| Instant::now() >= t)
+                {
+                    let recent = self
+                        .sampled
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(350));
+                    if broad {
+                        self.sampled = Some(Instant::now());
+                    }
+                    if recent {
+                        let first = self.codec != Some("h264");
+                        if let Some(payload) = encode("h264", first)
+                            && !payload.is_empty()
+                            && payload.len() <= 8 * 1024 * 1024
+                        {
+                            let digest = blake3::hash(payload.as_bytes()).to_hex().to_string();
+                            self.begin_preview(rgb, repair, &digest);
+                            self.codec = Some("h264");
+                            self.large_at = None;
+                            self.seq = seq;
+                            return Ok(
+                                json!({"seq":seq,"base":base,"size":size,"kind":"h264","blake3":digest,"blocks":[payload]}),
+                            );
+                        }
+                        self.retry_after = Some(Instant::now() + Duration::from_secs(5));
+                    }
+                } else {
+                    self.sampled = None;
+                }
+                let wide = area >= 400_000 && area * 3 >= width * height;
+                if adaptive
+                    && copy.is_none()
+                    && (keep_jpeg
+                        || (wide
+                            && self
+                                .large_at
+                                .is_some_and(|t| t.elapsed() < Duration::from_millis(900))))
+                    && let Some((checksum, frames)) =
+                        preview::encode(rgb, width, height, self.compact_preview)
+                {
+                    self.begin_preview(rgb, repair, &checksum);
+                    self.codec = None;
+                    if wide {
+                        self.large_at = Some(Instant::now());
+                    }
+                    self.seq = seq;
+                    return Ok(
+                        json!({"seq":seq,"base":base,"size":size,"kind":"mjpeg","blake3":checksum,"blocks":frames}),
+                    );
+                }
+                if self.preview {
+                    copy = None;
+                    repairing = repair && self.repair_base.len() == rgb.len();
+                    if repairing {
+                        self.previous = std::mem::take(&mut self.repair_base);
+                        boxes = Changes::desktop_boxes(&self.previous, rgb, width, height);
+                        if boxes.is_empty() {
+                            // A nonempty patch switches the viewer back to exact RGB.
+                            boxes.push(Rect {
+                                left: 0,
+                                top: 0,
+                                right: 1,
+                                bottom: 1,
+                            });
+                        }
+                    } else {
+                        boxes = vec![Rect {
+                            left: 0,
+                            top: 0,
+                            right: width,
+                            bottom: height,
+                        }];
+                    }
+                }
+                let mut strips = Vec::new();
+                for &r in &boxes {
+                    let h = r.bottom - r.top;
+                    let n = r.area().div_ceil(180_000).min(32 / boxes.len()).min(h);
+                    for i in 0..n {
+                        strips.push(Rect {
+                            top: r.top + i * h / n,
+                            bottom: r.top + (i + 1) * h / n,
+                            ..r
+                        });
+                    }
+                }
+                let encode = || {
+                    strips
+                        .par_iter()
+                        .map(|r| {
+                            let mut raw = Vec::with_capacity(r.area() * 3);
+                            for y in r.top..r.bottom {
+                                raw.extend_from_slice(
+                                    &rgb[(y * width + r.left) * 3..(y * width + r.right) * 3],
+                                );
+                            }
+                            let data = STANDARD.encode(lz4_flex::block::compress(&raw));
+                            json!([r.left, r.top, r.right - r.left, r.bottom - r.top, data])
+                        })
+                        .collect::<Vec<_>>()
+                };
+                (self.digest, blocks) = match early {
+                    Some(digest) => (digest, encode()),
+                    None => rayon::join(hash, encode),
+                };
+                // Avoid blocking the very first motion frame behind multiple
+                // megabytes of raw strips. Never apply this to a repair frame.
+                if adaptive
+                    && !self.preview
+                    && wide
+                    && copy.is_none()
+                    && blocks
+                        .iter()
+                        .filter_map(|b| b[4].as_str())
+                        .map(str::len)
+                        .sum::<usize>()
+                        >= 1_500_000
+                    && let Some((checksum, frames)) =
+                        preview::encode(rgb, width, height, self.compact_preview)
+                {
+                    self.begin_preview(rgb, repair, &checksum);
+                    self.codec = None;
+                    self.large_at = Some(Instant::now());
+                    self.seq = seq;
+                    return Ok(
+                        json!({"seq":seq,"base":base,"size":size,"kind":"mjpeg","blake3":checksum,"blocks":frames}),
+                    );
+                }
+                for r in boxes {
+                    for y in r.top..r.bottom {
+                        let range = (y * width + r.left) * 3..(y * width + r.right) * 3;
+                        self.previous[range.clone()].copy_from_slice(&rgb[range]);
+                    }
+                }
+            } else {
+                let full = Rect {
+                    left: 0,
+                    top: 0,
+                    right: width,
+                    bottom: height,
+                };
+                let (digest, png) = rayon::join(hash, || full.png(rgb, width));
+                blocks.push(json!([0, 0, png?]));
+                self.digest = digest;
+                self.previous.clear();
+                self.previous.extend_from_slice(rgb);
+            }
+        }
+        let reference = continuous.then_some(self.seq);
+        self.large_at = (adaptive
+            && !self.preview
+            && kind == "patch"
+            && copy.is_none()
+            && blocks
+                .iter()
+                .filter_map(|b| b[4].as_str())
+                .map(str::len)
+                .sum::<usize>()
+                >= 750_000)
+            .then(Instant::now);
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            self.repair_base = Vec::new();
+        }
+        self.preview = false;
+        self.fast = true;
+        self.codec = None;
+        self.motion = false;
+        self.seq = seq;
+        self.size = size;
+        let mut result = json!({"seq":seq,"base":reference,"size":size,"kind":kind,"blake3":self.digest,"blocks":blocks});
+        if repairing {
+            result["repair"] = json!(true);
+        }
+        if !continuous {
+            if cache {
+                self.anchor.clear();
+                self.anchor.extend_from_slice(rgb);
+                result["anchor"] = json!(true);
+            } else {
+                self.anchor = Vec::new();
+            }
+        }
+        if !restored.is_empty() {
+            result["restore"] = json!(restored);
+        }
+        if let Some(rect) = copy {
+            result["copyRect"] = json!(rect);
+        }
+        Ok(result)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
@@ -250,7 +659,7 @@ impl Encoder {
         codecs: &[String],
         video: &mut dyn FnMut(&str, bool) -> Option<String>,
     ) -> Result<Value, &'static str> {
-        if !(1..=2560).contains(&width) || !(1..=1600).contains(&height) {
+        if !(1..=3840).contains(&width) || !(1..=2160).contains(&height) {
             return Err("unsupported_window_size");
         }
         let pixels = width * height;
@@ -260,7 +669,7 @@ impl Encoder {
         let seq = self.seq.checked_add(1).ok_or("sequence_overflow")?;
         let size = [width, height];
         let now = Instant::now();
-        let continuous = base == Some(self.seq) && size == self.size;
+        let continuous = !self.fast && base == Some(self.seq) && size == self.size;
         let restoring = self.codec.is_some();
         let mut motion = false;
         let mut next_codec = None;
@@ -344,7 +753,7 @@ impl Encoder {
                 blocks.push(json!([0, 0, full.png(rgb, width)?]));
             }
             if kind != "same" {
-                self.digest = format!("{:x}", Sha256::digest(rgb));
+                self.digest = frame_digest(rgb);
             }
             let reference = (kind != "full").then_some(self.seq);
             json!({"seq":seq,"base":reference,"size":size,"kind":kind,"sha256":self.digest,"blocks":blocks})
@@ -353,6 +762,12 @@ impl Encoder {
             self.previous.clear();
             self.previous.extend_from_slice(rgb);
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            self.repair_base = Vec::new();
+        }
+        self.preview = false;
+        self.fast = false;
         self.seq = seq;
         self.size = size;
         self.sampled = Some(now);
@@ -376,6 +791,84 @@ mod tests {
             &mut |_, _| Some("AQID".into()),
         )
         .unwrap()
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn native_avc_is_negotiated_and_restores_lossless_pixels() {
+        let mut encoder = Encoder::default();
+        let mut keys = vec![];
+        for (seq, pixel) in [10u8, 20, 30, 40, 40, 40, 40].into_iter().enumerate() {
+            if seq == 5 {
+                encoder.sampled = Some(Instant::now() - Duration::from_millis(100));
+            }
+            let packet = encoder
+                .encode_motion(
+                    &vec![pixel; 320 * 240 * 3],
+                    320,
+                    240,
+                    Some(seq as u64),
+                    true,
+                    true,
+                    true,
+                    false,
+                    None,
+                    Some(&mut |codec, first| {
+                        assert_eq!(codec, "h264");
+                        keys.push(first);
+                        Some("AQID".to_string())
+                    }),
+                )
+                .unwrap();
+            assert_eq!(
+                packet["kind"],
+                ["full", "patch", "h264", "h264", "h264", "patch", "same"][seq]
+            );
+            if seq == 5 {
+                assert_eq!(
+                    packet["blake3"],
+                    blake3::hash(&vec![40; 320 * 240 * 3]).to_hex().to_string()
+                );
+                assert!(!packet["blocks"].as_array().unwrap().is_empty());
+            }
+        }
+        assert_eq!(keys, vec![true, false, false]);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn expensive_motion_holds_preview_then_repairs_every_strip() {
+        let (w, h) = (800, 600);
+        let mut encoder = Encoder::default();
+        let mut pixels = vec![0u8; w * h * 3];
+        let encode = |e: &mut Encoder, p: &[u8]| {
+            e.encode_motion(p, w, h, Some(e.seq), false, true, true, false, None, None)
+                .unwrap()
+        };
+        assert_eq!(encode(&mut encoder, &pixels)["kind"], "full");
+        let mut seed = 42u32;
+        for b in &mut pixels {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = (seed >> 24) as u8;
+        }
+        assert_eq!(encode(&mut encoder, &pixels)["kind"], "mjpeg");
+        let last = encoder.large_at;
+        pixels[0] ^= 1;
+        assert_eq!(encode(&mut encoder, &pixels)["kind"], "mjpeg");
+        assert_eq!(encoder.large_at, last);
+        encoder.large_at = Some(Instant::now() - Duration::from_millis(100));
+        let repair = encode(&mut encoder, &pixels);
+        assert_eq!(repair["kind"], "patch");
+        let mut rows = 0;
+        for strip in repair["blocks"].as_array().unwrap() {
+            assert_eq!(strip[0], 0);
+            assert_eq!(strip[1], rows);
+            assert_eq!(strip[2], w);
+            rows += strip[3].as_u64().unwrap();
+        }
+        assert_eq!(rows, h as u64);
+        assert_eq!(repair["blake3"], blake3::hash(&pixels).to_hex().to_string());
+        assert_eq!(encode(&mut encoder, &pixels)["kind"], "same");
     }
 
     #[test]
@@ -404,6 +897,28 @@ mod tests {
             }
         }
         assert!(restored == new);
+    }
+
+    #[test]
+    fn fragmented_damage_stays_local() {
+        let (w, h) = (1921, 1081);
+        let mut old = vec![0; w * h * 3];
+        let mut new = old.clone();
+        for y in (0..h).step_by(32) {
+            for x in (0..256).step_by(64) {
+                new[(y * w + x) * 3] = 1;
+            }
+        }
+        let rects = Changes::desktop_boxes(&old, &new, w, h);
+        assert!(rects.len() <= 32);
+        for r in rects {
+            assert!(r.right <= 256);
+            for row in r.top..r.bottom {
+                let range = (row * w + r.left) * 3..(row * w + r.right) * 3;
+                old[range.clone()].copy_from_slice(&new[range]);
+            }
+        }
+        assert_eq!(old, new);
     }
 
     #[test]
@@ -494,3 +1009,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod repair_tests;

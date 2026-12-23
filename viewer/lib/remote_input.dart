@@ -21,6 +21,7 @@ class RemoteInput {
     _enqueue({'kind': 'switchIme'});
   }
 
+  bool get dragging => _beat != null;
   bool get fast => full && instant;
   bool get pending => _queue.isNotEmpty || (_hover != null && origin == null);
   Offset? _first, _last, _sentDown;

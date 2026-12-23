@@ -8,7 +8,7 @@ export async function createDecoder() {
   const decoder = new TextDecoder();
   return {
     decode(jsonString, raw = false) {
-      if (typeof jsonString !== "string" || jsonString.length > 32 * 1024 * 1024) {
+      if (typeof jsonString !== "string" || jsonString.length > 40 * 1024 * 1024) {
         throw new Error("invalid_input");
       }
       const bytes = encoder.encode(jsonString);
@@ -160,7 +160,7 @@ globalThis.pilotOpen = async function () {
   }
   return {
     startAudio: output.start, stopAudio: output.stop,
-    async read(base, inputJson) {
+    async read(base, inputJson, quality) {
       current = new AbortController();
       const timer = setTimeout(() => { current?.abort(); live?.close(); }, 10000);
       try {
@@ -168,6 +168,7 @@ globalThis.pilotOpen = async function () {
         let data;
         if (live) {
           msg.token = pilotToken;
+          if (quality && base != null) msg.quality = quality;
           if (soundModes && base != null) msg.sound = output.enabled() ? "delta" : "mute";
           if (inputJson) msg.input = JSON.parse(inputJson);
           data = await live.request(JSON.stringify(msg));
@@ -182,7 +183,7 @@ globalThis.pilotOpen = async function () {
           if (!response.ok) throw new Error("http_" + response.status);
           data = await response.arrayBuffer();
         }
-        if (data.byteLength > 32 * 1024 * 1024) throw new Error("input_too_large");
+        if (data.byteLength > 40 * 1024 * 1024) throw new Error("input_too_large");
         const text = new TextDecoder().decode(data);
         if (data.byteLength < 256) {
           const reply = JSON.parse(text);
@@ -197,7 +198,7 @@ globalThis.pilotOpen = async function () {
         else output.stop();
         if (result.cursor != null) cursor = cursorUrl(result.cursor);
         return {
-          ...result, cursor, control: direct && result.control,
+          ...result, displayModes: direct && result.displayModes ? JSON.stringify(result.displayModes) : null, cursor, control: direct && result.control,
           controls: result.controls.length, bytes: data.byteLength, title: result.window.title,
         };
       } finally {

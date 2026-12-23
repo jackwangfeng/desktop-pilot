@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:isolate';
+import 'local_request.dart';
 
 import 'package:crypto/crypto.dart';
 
@@ -232,5 +234,112 @@ Future<String> passwordLogin(String target, String pin, String password) async {
     return 'pilot+$kind://$target#$pin.$token';
   } finally {
     socket.destroy();
+  }
+}
+
+/// No invitation in a stored record. Only the OS credential manager receives it.
+class SavedLogin {
+  SavedLogin._(this.target, this.pin, this._password);
+  final String target, pin;
+  final String? _password;
+  bool get remembered => _password != null;
+  bool matches(String candidate) => target == candidate;
+  Future<PasswordSession> renew(
+    String target,
+    String confirmedPin,
+    LoginRequest login,
+  ) async {
+    if (!matches(target) || !remembered) throw StateError('invalid_endpoint');
+    return PasswordSession(
+      await login(target, confirmedPin, _password!),
+      _password,
+    );
+  }
+}
+
+typedef LoginRequest =
+    Future<String> Function(String target, String pin, String password);
+
+class PasswordSession extends SavedLogin {
+  PasswordSession(this.link, String? password)
+    : super._(
+        link.split('://').last.split('#').first,
+        link.split('#').last.split('.').first,
+        password,
+      );
+  final String link;
+  @override
+  bool matches(String candidate) =>
+      super.matches(candidate) &&
+      link.startsWith(
+        'pilot+${isDeviceId(candidate) ? "relay" : "tls"}://$candidate#',
+      );
+}
+
+typedef CredentialRequest =
+    Future<Map<String, dynamic>> Function(
+      String op,
+      Map<String, Object?> fields,
+    );
+
+Future<Map<String, dynamic>> _requestCredentials(
+  String op,
+  Map<String, Object?> fields,
+) => Isolate.run(() => nativeRequest('dp_credentials', op, fields));
+
+class CredentialStore {
+  CredentialStore([this._request = _requestCredentials]);
+  final CredentialRequest _request;
+  static CredentialStore? forPlatform() =>
+      Platform.isWindows || Platform.isMacOS ? CredentialStore() : null;
+
+  // Serialize saves and removals so a late save cannot undo "Remove device".
+  Future<void> _tail = Future.value();
+  Future<Map<String, dynamic>> _call(
+    String op,
+    String target, [
+    Map<String, String>? record,
+  ]) {
+    if (loginTarget(target) != target) throw StateError('invalid_endpoint');
+    final result = _tail.then((_) async {
+      final reply = await _request(op, {'target': target, 'record': ?record});
+      if (reply.containsKey('error')) throw StateError('credential_store');
+      return reply;
+    });
+    _tail = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  Future<SavedLogin?> read(String target) async {
+    final record = (await _call('read', target))['record'];
+    if (record == null) return null;
+    if (record case {
+      'target': String key,
+      'pin': String pin,
+      'password': String password,
+    }) {
+      if (key == target &&
+          RegExp(r'^[a-f0-9]{64}$').hasMatch(pin) &&
+          password.isNotEmpty &&
+          password.runes.length <= 128) {
+        return SavedLogin._(key, pin, password);
+      }
+    }
+    throw StateError('credential_store');
+  }
+
+  Future<void> save(PasswordSession session) async {
+    final target = session.target;
+    if (!session.matches(target)) throw StateError('invalid_endpoint');
+    if (!session.remembered) return remove(target);
+    await _call('write', target, {
+      'target': target,
+      'pin': session.pin,
+      'password': session._password!,
+    });
+  }
+
+  Future<void> remove(String target) async {
+    await _call('delete', target);
   }
 }

@@ -23,6 +23,8 @@ info.set_markup('<span size="x-large">Remote ticket</span>')
 ticket = Gtk.Label()
 ticket.set_markup(f'<span size="xx-large"><b>{token}</b></span>')
 entry = Gtk.Entry()
+if os.environ.get("PILOT_TEST_PREFILL") == "1":
+    entry.set_text(token)
 entry.get_accessible().set_name("Ticket number")
 button = Gtk.Button(label="Verify")
 status = Gtk.Label(label="Waiting")

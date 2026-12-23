@@ -1,6 +1,7 @@
 //! Optional LAN viewer. Only the loopback/Unix endpoint can authorize actions.
 //! An invitation is a bearer secret. Do not log or persist it.
-use rustls::{ServerConfig, ServerConnection, StreamOwned, pki_types::PrivatePkcs8KeyDer};
+use crate::display::{ModeRequest, display_modes};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
@@ -21,7 +22,7 @@ const MAX_PENDING: usize = 12;
 const MAX_VIEWERS: usize = 4;
 const MAX_REQUEST: usize = 4096;
 const INPUT_LIFETIME: Duration = Duration::from_secs(3);
-const MAX_REPLY: u64 = 32 * 1024 * 1024;
+const MAX_REPLY: u64 = 40 * 1024 * 1024;
 type Tls = StreamOwned<ServerConnection, TcpStream>;
 
 // Shared-address ranges may also be ISP interfaces. Never list them by default.
@@ -125,7 +126,7 @@ impl Source {
     }
 }
 
-// Keep only the lossless video fields and the shape of the viewer metadata.
+// Keep only public video fields and the shape of the viewer metadata.
 // Never forward local action tokens, IDs, D-Bus paths, labels or desktop coordinates.
 fn cursor_valid(value: &Value) -> bool {
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -157,14 +158,30 @@ fn cursor_valid(value: &Value) -> bool {
             .is_ok_and(|p| p.len() == (w * h * 4) as usize)
 }
 
-fn sanitize(reply: &Value) -> io::Result<Value> {
+pub(crate) fn sanitize(reply: &Value) -> io::Result<Value> {
     let video = &reply["video"];
-    if reply["ok"] != true || !matches!(video["kind"].as_str(), Some("same" | "patch" | "full")) {
+    if reply["ok"] != true
+        || !matches!(
+            video["kind"].as_str(),
+            Some("same" | "patch" | "full" | "mjpeg" | "h264")
+        )
+    {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut msg = json!({"ok":true,"video":{}});
     for key in ["seq", "base", "size", "kind", "blocks", "sha256"] {
         msg["video"][key] = video[key].clone();
+    }
+    if let Some(hash) = video.get("blake3") {
+        msg["video"]["blake3"] = hash.clone();
+        for field in ["anchor", "restore", "repair", "hold"] {
+            if let Some(value) = video.get(field) {
+                msg["video"][field] = value.clone();
+            }
+        }
+        if let Some(rect) = video.get("copyRect") {
+            msg["video"]["copyRect"] = rect.clone();
+        }
     }
     if let Some(controls) = reply["controls"].as_array() {
         if controls.len() > 512 {
@@ -176,6 +193,9 @@ fn sanitize(reply: &Value) -> io::Result<Value> {
     }
     if reply["desktop"] == true {
         msg["desktop"] = Value::Bool(true);
+        if let Some(info) = display_modes(&reply["displayModes"]) {
+            msg["displayModes"] = info;
+        }
     }
     if reply["control"] == true && reply["preview"] != true {
         msg["control"] = Value::Bool(true);
@@ -197,7 +217,9 @@ fn sanitize(reply: &Value) -> io::Result<Value> {
 
 // This capability belongs to the viewer connection that received this exact
 // image. Every subsequent response replaces it, including a revoked grant.
+#[derive(Clone)]
 struct Grant {
+    modes: Option<Value>,
     clipboard: bool,
     copy_out: bool,
     desktop: bool,
@@ -219,10 +241,11 @@ impl Grant {
             return None;
         };
         let size = [
-            w.as_u64().filter(|x| (1..=2560).contains(x))?,
-            h.as_u64().filter(|x| (1..=1600).contains(x))?,
+            w.as_u64().filter(|x| (1..=3840).contains(x))?,
+            h.as_u64().filter(|x| (1..=2160).contains(x))?,
         ];
         Some(Self {
+            modes: msg.get("displayModes").and_then(display_modes),
             copy_out: msg["desktop"] == true && msg["copyOut"] == true,
             clipboard: msg["desktop"] == true && msg["clipboard"] == true,
             desktop: msg["desktop"] == true,
@@ -243,6 +266,18 @@ impl Grant {
                 && event[y].as_u64().is_some_and(|y| y < self.size[1])
         };
         match event["kind"].as_str() {
+            Some("resolution") if self.desktop => {
+                let Some(info) = &self.modes else {
+                    return false;
+                };
+                match ModeRequest::parse(event) {
+                    Some(ModeRequest::Restore) => true,
+                    Some(ModeRequest::Set(w, h)) => info["modes"]
+                        .as_array()
+                        .is_some_and(|modes| modes.iter().any(|m| m[0] == w && m[1] == h)),
+                    None => false,
+                }
+            }
             Some("clipRead") => self.clipboard && map.len() == 1,
             Some("clipWrite") => {
                 self.clipboard
@@ -347,9 +382,12 @@ impl Peer {
     }
 }
 
+mod input;
+pub use input::DesktopInput;
 mod access;
 mod ai;
 mod clipboard;
+mod identity;
 pub(crate) mod settings;
 pub use clipboard::Clipboard;
 mod audio;
@@ -381,6 +419,7 @@ impl Viewers {
 }
 
 struct Hub {
+    lane: Mutex<input::Lane>,
     group: Option<u64>,
     viewers: Mutex<Viewers>,
     access: Mutex<access::Access>,
@@ -405,7 +444,22 @@ fn line(reader: &mut impl BufRead, max: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-type Authorized = (Option<u64>, Option<Value>, audio::Mode, bool);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Preview {
+    Normal,
+    Compact,
+    Avc,
+}
+
+type Authorized = (
+    Option<u64>,
+    Option<Value>,
+    audio::Mode,
+    bool,
+    Option<u64>,
+    bool,
+    Preview,
+);
 fn authorize(
     bytes: &[u8],
     secret: &[u8; 32],
@@ -425,14 +479,29 @@ fn authorize(
         Some(v) if v == "delta" => audio::Mode::Delta,
         _ => return Err("bad_request"),
     };
+    let quality = match req.get("quality") {
+        None => None,
+        Some(q) if matches!(q.as_u64(), Some(720 | 1080 | 1440 | 2160)) => q.as_u64(),
+        _ => return Err("bad_request"),
+    };
     let follow = req.get("follow");
     let input = req.get("input");
-    if req["op"] != "live"
+    let preview = match req.get("preview") {
+        None => Preview::Normal,
+        Some(v) if v == "compact" => Preview::Compact,
+        Some(v) if v == "avc" => Preview::Avc,
+        _ => return Err("bad_request"),
+    };
+    let burst = req["op"] == "burst";
+    if (req["op"] != "live" && !burst)
+        || ((burst || preview != Preview::Normal) && (input.is_some() || !req["base"].is_u64()))
         || req.as_object().is_none_or(|map| {
             map.len()
                 != 3 + usize::from(follow.is_some())
+                    + usize::from(quality.is_some())
                     + usize::from(input.is_some())
                     + usize::from(req.get("sound").is_some())
+                    + usize::from(preview != Preview::Normal)
         })
     {
         return Err("bad_request");
@@ -449,7 +518,10 @@ fn authorize(
         }
         let events = events.as_array().ok_or("invalid_input")?;
         if !(1..=8).contains(&events.len())
-            || (events.len() != 1 && events.iter().any(clipboard::is_clip))
+            || (events.len() != 1
+                && events
+                    .iter()
+                    .any(|e| clipboard::is_clip(e) || e["kind"] == "resolution"))
             || !events.iter().all(|e| permit.accepts(e))
         {
             return Err("invalid_input");
@@ -460,13 +532,13 @@ fn authorize(
         Some(Value::Bool(true)) if grant.is_some_and(|g| g.copy_out && Some(g.seq) == base) => true,
         _ => return Err("read_only"),
     };
-    Ok((base, input.cloned(), sound, follow))
+    Ok((base, input.cloned(), sound, follow, quality, burst, preview))
 }
 
 mod web;
 use web::Transport;
 impl Hub {
-    fn serve(&self, socket: TcpStream, peer: Arc<Peer>) -> io::Result<()> {
+    fn serve(&self, socket: TcpStream, peer: Arc<Peer>, lan: bool) -> io::Result<()> {
         socket.set_nonblocking(false)?;
         socket.set_nodelay(true)?;
         socket.set_read_timeout(Some(AUTH_TIME))?;
@@ -483,35 +555,76 @@ impl Hub {
         let mut _permit = None;
         let mut audio = None;
         let mut grant = None;
+        let protocol = reader.tls().conn.alpn_protocol();
+        let h264 = cfg!(target_os = "macos") && protocol == Some(b"pilot-avc1");
+        let avc2 = cfg!(target_os = "macos") && protocol == Some(b"pilot-avc2");
+        let hd8 = avc2 || protocol == Some(b"pilot-hd8");
+        let hd7 = hd8 || protocol == Some(b"pilot-hd7");
+        let hd6 = hd7 || protocol == Some(b"pilot-hd6");
+        let hd5 = hd6 || h264 || protocol == Some(b"pilot-hd5");
+        let hd4 = hd5 || protocol == Some(b"pilot-hd4");
+        let hd3 = hd4 || protocol == Some(b"pilot-hd3");
+        let hd2 = hd3 || protocol == Some(b"pilot-hd2");
+        let native_hd = hd2 || protocol == Some(b"pilot-hd1");
+        let native_lan =
+            lan && self.group.is_some() && matches!(reader, Transport::Native(_)) && native_hd;
+        let mut owner = input::Owner::new(&self.lane);
+        let mut quality_base = None;
+        let mut last_desktop = None;
+        // One authenticated request buys at most one additional observation.
+        // A continuation has no input and never reuses a clipboard action.
+        let mut continuation: Option<Authorized> = None;
         loop {
-            let request = reader.read()?;
-            if source.is_none()
-                && matches!(reader, Transport::Native(_))
-                && reader.tls().conn.alpn_protocol() == Some(b"pilot-hd1")
-                && let Ok(req) = serde_json::from_slice::<Value>(&request)
-                && req["op"] == "login"
-            {
-                let authorized = self.access.lock().unwrap().check(&req);
-                if let Err(reason) = authorized {
-                    return reader.reject(reason);
-                }
-                if self.stopped.load(Ordering::Acquire) {
-                    return Ok(());
-                }
-                reader.send(&json!({"ok":true,"token": self.token}))?;
-                if let Transport::Native(mut r) = reader {
-                    r.get_mut().conn.send_close_notify();
-                    r.get_mut().flush()?;
-                }
-                return Ok(());
-            }
-            let (base, input, sound, follow) =
-                match authorize(&request, &self.secret, grant.as_ref()) {
-                    Ok(base) => base,
-                    Err(error) => return reader.reject(error),
+            let pushed = continuation.is_some();
+            let (base, input, sound, follow, quality, burst, preview) =
+                if let Some(next) = continuation.take() {
+                    next
+                } else {
+                    let request = reader.read()?;
+                    if source.is_none()
+                        && matches!(reader, Transport::Native(_))
+                        && native_hd
+                        && let Ok(req) = serde_json::from_slice::<Value>(&request)
+                        && matches!(req["op"].as_str(), Some("login" | "input"))
+                    {
+                        if req["op"] == "input" {
+                            if !native_lan {
+                                return reader.reject("read_only");
+                            }
+                            return self.serve_input(reader, &peer, req);
+                        }
+                        let authorized = self.access.lock().unwrap().check(&req);
+                        if let Err(reason) = authorized {
+                            return reader.reject(reason);
+                        }
+                        if self.stopped.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
+                        reader.send(&json!({"ok":true,"token": self.token}))?;
+                        if let Transport::Native(mut r) = reader {
+                            r.get_mut().conn.send_close_notify();
+                            r.get_mut().flush()?;
+                        }
+                        return Ok(());
+                    }
+                    match authorize(&request, &self.secret, grant.as_ref()) {
+                        Ok(base) => base,
+                        Err(error) => return reader.reject(error),
+                    }
                 };
+            if preview != Preview::Normal
+                && !(hd8 && native_lan && base == last_desktop && (preview != Preview::Avc || avc2))
+            {
+                return reader.reject("bad_request");
+            }
+            if burst && !(native_lan && hd7 && base == last_desktop && base.is_some()) {
+                return reader.reject("bad_request");
+            }
             if self.stopped.load(Ordering::Acquire) {
                 return Ok(());
+            }
+            if quality.is_some() && (quality_base.is_none() || quality_base != base) {
+                return reader.reject("bad_request");
             }
             if source.is_none() {
                 if self.group.is_none() {
@@ -546,15 +659,46 @@ impl Hub {
                 .and_then(|events| events.get(0))
                 .filter(|e| clipboard::is_clip(e));
             let src = source.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+            let mut generation = None;
             let reply = (|| -> io::Result<Value> {
                 let mut req = self.source.request(base);
+                if preview == Preview::Compact {
+                    req["compactPreview"] = Value::Bool(true);
+                }
+                if native_lan && (h264 || preview == Preview::Avc) {
+                    req["hardwarePreview"] = Value::Bool(true);
+                }
+                if native_lan && hd2 {
+                    req["fastDesktop"] = Value::Bool(true);
+                    if hd3 {
+                        req["motionCopy"] = Value::Bool(true);
+                        if hd4 {
+                            req["adaptiveMotion"] = Value::Bool(true);
+                            if hd5 {
+                                req["cacheBackground"] = Value::Bool(true);
+                                if hd6 {
+                                    req["previewRepair"] = Value::Bool(true);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(cap) = quality {
+                    req["quality"] = json!(cap);
+                }
+                // Private host metadata, never taken from a viewer request.
+                #[cfg(target_os = "macos")]
+                if self.group.is_some()
+                    && matches!(reader, Transport::Native(_))
+                    && self.viewers.lock().unwrap().controls(&peer)
+                {
+                    req["nativeController"] = Value::Bool(true);
+                }
                 if follow {
                     req["follow"] = Value::Bool(true);
                 }
                 #[cfg(any(target_os = "macos", windows))]
-                if matches!(reader, Transport::Browser(_))
-                    || reader.tls().conn.alpn_protocol() == Some(b"pilot-hd1")
-                {
+                if matches!(reader, Transport::Browser(_)) || native_hd {
                     req["hd"] = Value::Bool(true);
                 }
                 if let Some(events) = &input
@@ -565,6 +709,7 @@ impl Hub {
                 writeln!(src.get_mut(), "{req}")?;
                 let bytes = line(src, MAX_REPLY)?;
                 let local: Value = serde_json::from_slice(&bytes)?;
+                generation = local["displayGeneration"].as_u64();
                 let mut clean = sanitize(&local)?;
                 if local["copyOut"] == true && clean["desktop"] == true && clean["control"] == true
                 {
@@ -592,9 +737,28 @@ impl Hub {
                     // Confirm the desktop is still controllable before touching the clipboard.
                     clipboard::apply(self.clipboard.get().map(Arc::as_ref), clip, &mut value);
                     audio.as_ref().unwrap().attach(&mut value, sound);
+                    quality_base = value
+                        .get("displayModes")
+                        .and_then(|_| value["video"]["seq"].as_u64());
                     let next = Grant::advertised(&value);
+                    if native_lan {
+                        owner.publish(&mut value, next.as_ref(), generation, pushed);
+                    }
+                    last_desktop = value["video"]["seq"]
+                        .as_u64()
+                        .filter(|_| value["desktop"] == true);
                     reader.send(&value)?;
                     grant = next;
+                    if burst {
+                        let Some(seq) = last_desktop else {
+                            return reader.reject("unavailable");
+                        };
+                        // Preserve only options that the just-sent frame still offers.
+                        let follow = follow && grant.as_ref().is_some_and(|g| g.copy_out);
+                        let quality = quality.filter(|_| quality_base == Some(seq));
+                        continuation =
+                            Some((Some(seq), None, sound, follow, quality, false, preview));
+                    }
                 }
                 Err(_) => return reader.reject("unavailable"),
             }
@@ -605,6 +769,9 @@ impl Hub {
         let mut relay: Option<thread::JoinHandle<()>> = None;
         let mut workers = Vec::<thread::JoinHandle<()>>::new();
         while !self.stopped.load(Ordering::Acquire) {
+            if let Ok(mut lane) = self.lane.try_lock() {
+                lane.tick();
+            }
             if self.ai.as_ref().is_some_and(ai::Invitation::expired) {
                 self.stopped.store(true, Ordering::Release);
                 break;
@@ -656,7 +823,7 @@ impl Hub {
                     if let Ok(worker) = thread::Builder::new()
                         .name("pilot-tls-client".into())
                         .spawn(move || {
-                            let _ = hub.serve(socket, peer);
+                            let _ = hub.serve(socket, peer, true);
                         })
                     {
                         workers.push(worker);
@@ -676,7 +843,36 @@ impl Hub {
     }
 }
 
+fn bind_error(error: &io::Error) -> &'static str {
+    match error.kind() {
+        io::ErrorKind::AddrInUse => "port_in_use",
+        io::ErrorKind::PermissionDenied => "port_denied",
+        io::ErrorKind::AddrNotAvailable => "invalid_bind",
+        _ => "bind_failed",
+    }
+}
+
+// Bind the actual listener, not a probe. On Windows an exclusive listener
+// (e.g. RustDesk) can return WSAEACCES instead of WSAEADDRINUSE.
+fn listen_at(ip: Ipv4Addr, port: u16, auto: bool) -> Result<TcpListener, &'static str> {
+    match TcpListener::bind((ip, port)) {
+        Ok(listener) => Ok(listener),
+        Err(e)
+            if auto
+                && port != 0
+                && matches!(
+                    e.kind(),
+                    io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+                ) =>
+        {
+            TcpListener::bind((ip, 0)).map_err(|e| bind_error(&e))
+        }
+        Err(e) => Err(bind_error(&e)),
+    }
+}
+
 pub struct Direct {
+    bound_port: u16,
     #[cfg(windows)]
     listener: Option<thread::JoinHandle<()>>,
     #[cfg(test)]
@@ -698,7 +894,11 @@ impl Direct {
         }
         let ip = bind.parse().map_err(|_| "invalid_bind")?;
         let mut current = settings::CURRENT.lock().map_err(|_| "share_settings")?;
-        let direct = Self::bind_with(Source::parse(endpoint)?, ip, None, Some(settings::load()?))?;
+        let cfg = settings::load()?;
+        let source = Source::parse(endpoint)?;
+        let identity = identity::open(&settings::path()?.with_file_name("host.identity"), ip)?;
+        let direct = Self::bind_identity(source, ip, None, Some(cfg.clone()), identity)?;
+        settings::remember(cfg, direct.bound_port)?;
         *current = Arc::downgrade(&direct.hub);
         Ok(direct)
     }
@@ -713,6 +913,16 @@ impl Direct {
             Source::parse(endpoint)?,
             bind.parse().map_err(|_| "invalid_bind")?,
             Some(ai::Invitation::new(writable)),
+        )
+    }
+    pub fn start_ai_desktop(endpoint: &str, bind: &str, writable: bool) -> Result<Self, &'static str> {
+        if !addresses().iter().any(|ip| ip == bind) {
+            return Err("invalid_bind");
+        }
+        Self::bind(
+            Source::parse(endpoint)?,
+            bind.parse().map_err(|_| "invalid_bind")?,
+            Some(ai::Invitation::desktop(writable)),
         )
     }
     pub fn active(&self) -> bool {
@@ -732,18 +942,25 @@ impl Direct {
         ai: Option<ai::Invitation>,
         prefs: Option<settings::Settings>,
     ) -> Result<Self, &'static str> {
+        Self::bind_identity(source, ip, ai, prefs, identity::fresh(ip)?)
+    }
+    fn bind_identity(
+        source: Source,
+        ip: Ipv4Addr,
+        ai: Option<ai::Invitation>,
+        prefs: Option<settings::Settings>,
+        identity::Identity { cert, key }: identity::Identity,
+    ) -> Result<Self, &'static str> {
         let group = if prefs.is_some() {
             Some(getrandom::u64().map_err(|_| "entropy_unavailable")?)
         } else {
             None
         };
+        let auto_port = prefs.as_ref().is_some_and(|p| p.auto_port);
         let port = prefs.as_ref().map_or(0, |p| p.port);
         let mut access = access::Access::default();
         access.fixed = prefs.and_then(|p| p.fixed);
-        let rcgen::CertifiedKey { cert, key_pair } =
-            rcgen::generate_simple_self_signed(vec![ip.to_string()])
-                .map_err(|_| "certificate_failed")?;
-        let fingerprint = format!("{:x}", Sha256::digest(cert.der().as_ref()));
+        let fingerprint = format!("{:x}", Sha256::digest(cert.as_ref()));
         let mut random = [0; 32];
         getrandom::fill(&mut random).map_err(|_| "entropy_unavailable")?;
         let token = format!("{:x}", Sha256::digest(random));
@@ -754,23 +971,45 @@ impl Direct {
             .with_safe_default_protocol_versions()
             .map_err(|_| "tls_failed")?
             .with_no_client_auth()
-            .with_single_cert(
-                vec![cert.der().clone()],
-                PrivatePkcs8KeyDer::from(key_pair.serialize_der()).into(),
-            )
-            .map_err(|_| "tls_failed")?;
+            .with_single_cert(vec![cert.clone()], key.into())
+            .map_err(|_| "device_identity")?;
         config.alpn_protocols = if ai.is_some() {
             vec![b"pilot-ai1".to_vec()]
+        } else if cfg!(target_os = "macos") {
+            vec![
+                b"pilot-avc1".to_vec(),
+                b"pilot-avc2".to_vec(),
+                b"pilot-hd8".to_vec(),
+                b"pilot-hd7".to_vec(),
+                b"pilot-hd6".to_vec(),
+                b"pilot-hd5".to_vec(),
+                b"pilot-hd4".to_vec(),
+                b"pilot-hd3".to_vec(),
+                b"pilot-hd2".to_vec(),
+                b"pilot-hd1".to_vec(),
+                b"http/1.1".to_vec(),
+            ]
+        } else if cfg!(windows) {
+            vec![
+                b"pilot-hd8".to_vec(),
+                b"pilot-hd7".to_vec(),
+                b"pilot-hd6".to_vec(),
+                b"pilot-hd5".to_vec(),
+                b"pilot-hd4".to_vec(),
+                b"pilot-hd3".to_vec(),
+                b"pilot-hd2".to_vec(),
+                b"pilot-hd1".to_vec(),
+                b"http/1.1".to_vec(),
+            ]
         } else {
             vec![b"pilot-hd1".to_vec(), b"http/1.1".to_vec()]
         };
-        let listener = TcpListener::bind((ip, port)).map_err(|e| {
-            if e.kind() == io::ErrorKind::AddrInUse {
-                "port_in_use"
-            } else {
-                "bind_failed"
-            }
-        })?;
+        if group.is_none() {
+            config
+                .alpn_protocols
+                .retain(|p| p != b"pilot-hd7" && p != b"pilot-hd8" && p != b"pilot-avc2");
+        }
+        let listener = listen_at(ip, port, auto_port)?;
         listener.set_nonblocking(true).map_err(|_| "bind_failed")?;
         let addr = listener.local_addr().map_err(|_| "bind_failed")?;
         let scheme = if ai.is_some() {
@@ -780,6 +1019,7 @@ impl Direct {
         };
         let uri = format!("{scheme}://{addr}#{fingerprint}.{token}");
         let hub = Arc::new(Hub {
+            lane: Mutex::default(),
             access: Mutex::new(access),
             token,
             ai,
@@ -800,12 +1040,13 @@ impl Direct {
             .spawn(move || worker.listen(listener))
             .map_err(|_| "worker_unavailable")?;
         Ok(Self {
+            bound_port: addr.port(),
             #[cfg(windows)]
             listener: Some(_listener),
             uri,
             hub,
             #[cfg(test)]
-            cert: cert.der().clone(),
+            cert,
         })
     }
     pub fn enable_clipboard(&self, clipboard: Arc<dyn Clipboard>) {
@@ -882,10 +1123,13 @@ mod tests {
     }
 
     type Viewer = BufReader<StreamOwned<ClientConnection, TcpStream>>;
-    fn client(direct: &Direct, addr: &str) -> Viewer {
+    pub(super) fn client(direct: &Direct, addr: &str) -> Viewer {
         client_with_socket(direct, TcpStream::connect(addr).unwrap())
     }
     fn client_with_socket(direct: &Direct, s: TcpStream) -> Viewer {
+        viewer_protocol(direct, s, false)
+    }
+    fn viewer_protocol(direct: &Direct, s: TcpStream, fast: bool) -> Viewer {
         let mut roots = RootCertStore::empty();
         roots.add(direct.cert.clone()).unwrap();
         #[allow(deprecated)]
@@ -899,17 +1143,331 @@ mod tests {
             config.alpn_protocols = vec![b"pilot-ai1".to_vec()];
         } else {
             config.alpn_protocols = vec![b"pilot-hd1".to_vec()];
+            if fast {
+                config.alpn_protocols.insert(0, b"pilot-hd2".to_vec());
+                config.alpn_protocols.insert(0, b"pilot-hd3".to_vec());
+                config.alpn_protocols.insert(0, b"pilot-hd4".to_vec());
+                config.alpn_protocols.insert(0, b"pilot-hd5".to_vec());
+                config.alpn_protocols.insert(0, b"pilot-hd6".to_vec());
+                config.alpn_protocols.insert(0, b"pilot-hd7".to_vec());
+                config.alpn_protocols.insert(0, b"pilot-hd8".to_vec());
+            }
         }
         let tls = ClientConnection::new(Arc::new(config), "127.0.0.1".try_into().unwrap()).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         BufReader::new(StreamOwned::new(tls, s))
     }
-    fn exchange(viewer: &mut Viewer, req: Value) -> Value {
+    fn expected_live(mut req: Value) -> Value {
+        if cfg!(any(target_os = "macos", windows)) {
+            req["hd"] = json!(true);
+        }
+        req
+    }
+
+    pub(super) fn exchange(viewer: &mut Viewer, req: Value) -> Value {
         let mut data = serde_json::to_vec(&req).unwrap();
         data.push(b'\n');
         viewer.get_mut().write_all(&data).unwrap();
         viewer.get_mut().flush().unwrap();
         serde_json::from_slice(&line(viewer, 8192).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn burst_is_authenticated_read_only_and_bounded() {
+        let token = "d".repeat(64);
+        let secret = Sha256::digest(token.as_bytes()).into();
+        let mut req = json!({"op":"burst","base":1,"token":token});
+        assert!(
+            authorize(req.to_string().as_bytes(), &secret, None)
+                .unwrap()
+                .5
+        );
+        for (key, value) in [
+            ("op", json!("stream")),
+            ("token", json!("bad")),
+            ("base", Value::Null),
+            ("input", json!([])),
+            ("count", json!(3)),
+            ("preview", json!("unknown")),
+        ] {
+            req[key] = value;
+            assert!(authorize(req.to_string().as_bytes(), &secret, None).is_err());
+            req = json!({"op":"burst","base":1,"token":token});
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn burst_fixture() -> (Direct, TcpListener) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let std::net::SocketAddr::V4(a) = listener.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let direct = Direct::bind_with(
+            Source::Tcp(a, "a".repeat(64)),
+            Ipv4Addr::LOCALHOST,
+            None,
+            Some(settings::Settings {
+                auto_port: false,
+                port: 0,
+                fixed: None,
+                startup: Value::Null,
+            }),
+        )
+        .unwrap();
+        (direct, listener)
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn hd7_second_frame_needs_no_pull_and_stops_at_two() {
+        let (direct, listener) = burst_fixture();
+        let upstream = thread::spawn(move || {
+            let mut r = BufReader::new(listener.accept().unwrap().0);
+            for seq in 1..=4 {
+                let req: Value = serde_json::from_slice(&line(&mut r, 2048).unwrap()).unwrap();
+                assert_eq!(req["op"], "live");
+                assert_eq!(req["compactPreview"] == true, matches!(seq, 2 | 3));
+                assert!(req.get("input").is_none());
+                assert_eq!(
+                    req["base"],
+                    if seq == 1 {
+                        Value::Null
+                    } else {
+                        json!(seq - 1)
+                    }
+                );
+                let reply = json!({"ok":true,"desktop":true,"video":{"seq":seq,"kind":"same","size":[60,40],"base":seq-1}});
+                writeln!(r.get_mut(), "{reply}").unwrap();
+                if seq == 3 {
+                    r.get_mut()
+                        .set_read_timeout(Some(Duration::from_millis(40)))
+                        .unwrap();
+                    assert!(matches!(
+                        r.fill_buf().unwrap_err().kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ));
+                    r.get_mut()
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                }
+            }
+        });
+        let addr = direct
+            .uri()
+            .split_once("://")
+            .unwrap()
+            .1
+            .split_once('#')
+            .unwrap()
+            .0;
+        let mut client = viewer_protocol(&direct, TcpStream::connect(addr).unwrap(), true);
+        let live = |op: &str, base: Value| json!({"op":op,"token":direct.hub.token,"base":base});
+        assert_eq!(
+            exchange(&mut client, live("live", Value::Null))["video"]["seq"],
+            1
+        );
+        let mut pair = live("burst", json!(1));
+        pair["preview"] = json!("compact");
+        assert_eq!(exchange(&mut client, pair)["video"]["seq"], 2);
+        let extra: Value = serde_json::from_slice(&line(&mut client, 4096).unwrap()).unwrap();
+        assert_eq!(extra["video"]["seq"], 3);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            exchange(&mut client, live("live", json!(3)))["video"]["seq"],
+            4
+        );
+        assert_eq!(
+            exchange(&mut client, live("burst", json!(2)))["error"],
+            "bad_request"
+        );
+        upstream.join().unwrap();
+    }
+
+    // Private, loopback-only source for the production Flutter transport.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    #[ignore = "started by scripts/bench-push.sh"]
+    fn synthetic_push_source() {
+        let (direct, listener) = burst_fixture();
+        let path = std::env::var("PILOT_FIXTURE").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap()
+            .write_all(direct.uri().as_bytes())
+            .unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(120) && std::path::Path::new(&path).exists() {
+            let Ok((socket, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(6)))
+                .unwrap();
+            socket.set_nodelay(true).unwrap();
+            let mut source = BufReader::new(socket);
+            let mut encoder = crate::Encoder::default();
+            let (w, h) = (1920, 1080);
+            let mut pixels = vec![64; w * h * 3];
+            let mut seed = 42u32;
+            while let Ok(data) = line(&mut source, 4096) {
+                let req: Value = serde_json::from_slice(&data).unwrap();
+                assert!(req.get("input").is_none());
+                // Change a 128 x 128 region on every sample. Deliberately no
+                // desktop capture, user input, clipboard or display refresh.
+                for row in pixels.chunks_exact_mut(w * 3).take(128) {
+                    for b in &mut row[..128 * 3] {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        *b = (seed >> 24) as u8;
+                    }
+                }
+                let video = encoder
+                    .encode_fast(&pixels, w, h, req["base"].as_u64())
+                    .unwrap();
+                let reply = json!({"ok":true,"desktop":true,"controls":[],"video":video});
+                if writeln!(source.get_mut(), "{reply}").is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_input_bypasses_blocked_capture_and_expires_with_viewer() {
+        use std::sync::mpsc;
+        struct Sink(mpsc::Sender<Value>);
+        impl DesktopInput for Sink {
+            fn apply(&mut self, generation: u64, size: (usize, usize), events: &[Value]) -> bool {
+                assert_eq!((generation, size), (7, (100, 80)));
+                self.0.send(events[0].clone()).unwrap();
+                true
+            }
+            fn release(&mut self) {}
+            fn tick(&mut self) {}
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let source = Source::Tcp(
+            match listener.local_addr().unwrap() {
+                std::net::SocketAddr::V4(a) => a,
+                _ => unreachable!(),
+            },
+            "a".repeat(64),
+        );
+        let direct = Direct::bind_with(
+            source,
+            Ipv4Addr::LOCALHOST,
+            None,
+            Some(settings::Settings {
+                auto_port: false,
+                port: 0,
+                fixed: None,
+                startup: Value::Null,
+            }),
+        )
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        direct.enable_input(Box::new(Sink(tx)));
+        let (busy, waiting) = mpsc::channel();
+        let (go, hold) = mpsc::channel();
+        let upstream = thread::spawn(move || {
+            let mut r = BufReader::new(listener.accept().unwrap().0);
+            for seq in 1..=5 {
+                let request: Value = serde_json::from_slice(&line(&mut r, 1024).unwrap()).unwrap();
+                assert_eq!(
+                    request["fastDesktop"] == true,
+                    cfg!(any(windows, target_os = "macos"))
+                );
+                assert_eq!(
+                    request["motionCopy"] == true,
+                    cfg!(any(windows, target_os = "macos"))
+                );
+                assert_eq!(
+                    request["adaptiveMotion"] == true,
+                    cfg!(any(windows, target_os = "macos"))
+                );
+                for key in ["cacheBackground", "previewRepair"] {
+                    assert_eq!(
+                        request[key] == true,
+                        cfg!(any(windows, target_os = "macos"))
+                    );
+                }
+                if seq == 2 {
+                    busy.send(()).unwrap();
+                    hold.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                let response = json!({"ok":true,"desktop":true,"control":seq<5,"instant":true,"displayGeneration":7,
+                    "video":{"kind":if matches!(seq,2|3) {"same"} else {"full"},"base":seq-1,"size":[100,80],"seq":seq}});
+                writeln!(r.get_mut(), "{response}").unwrap();
+            }
+        });
+        let addr = direct
+            .uri()
+            .split_once("://")
+            .unwrap()
+            .1
+            .split_once('#')
+            .unwrap()
+            .0;
+        let mut main = viewer_protocol(&direct, TcpStream::connect(addr).unwrap(), true);
+        let live = json!({"op":"live","token":direct.hub.token,"base":null});
+        let frame = exchange(&mut main, live.clone());
+        assert!(frame.get("displayGeneration").is_none());
+        let key = frame["inputLane"].as_str().unwrap();
+        assert_eq!(key.len(), 64);
+        assert_ne!(key, direct.hub.token);
+        let event = json!({"kind":"move","x":50,"y":40});
+        let req = json!({"op":"input","token":key,"base":1,"input":[event]});
+        for (field, value) in [
+            ("base", json!(0)),
+            ("token", json!(direct.hub.token)),
+            ("input", json!([{"kind":"clipRead"}])),
+            ("input", json!([{"kind":"move","x":100,"y":40}])),
+        ] {
+            let mut invalid = req.clone();
+            invalid[field] = value;
+            assert_eq!(exchange(&mut client(&direct, addr), invalid)["ok"], false);
+        }
+        assert!(rx.try_recv().is_err());
+        writeln!(main.get_mut(), "{live}").unwrap();
+        main.get_mut().flush().unwrap();
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut input = client(&direct, addr);
+        let start = Instant::now();
+        for _ in 0..3 {
+            assert_eq!(exchange(&mut input, req.clone())["inputOk"], true);
+            assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), event);
+        }
+        println!(
+            "3 input acknowledgements including TLS connect while frame blocked: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            exchange(&mut client(&direct, addr), req.clone())["error"],
+            "busy"
+        );
+        go.send(()).unwrap();
+        let next: Value = serde_json::from_slice(&line(&mut main, 4096).unwrap()).unwrap();
+        assert_eq!(next["inputLane"], key);
+        assert_eq!(exchange(&mut input, req.clone())["inputOk"], true);
+        assert_eq!(exchange(&mut main, live.clone())["video"]["seq"], 3);
+        // Third frame is still identical, even if the initial input
+        // connection needed two refresh intervals to open.
+        assert_eq!(exchange(&mut input, req.clone())["inputOk"], true);
+        assert_eq!(exchange(&mut main, live.clone())["video"]["seq"], 4);
+        assert_eq!(exchange(&mut input, req.clone())["error"], "expired_frame");
+        let mut current = req.clone();
+        current["base"] = json!(3);
+        let mut next = client(&direct, addr);
+        assert_eq!(exchange(&mut next, current.clone())["inputOk"], true);
+        let revoked = exchange(&mut main, live);
+        assert!(revoked.get("inputLane").is_none());
+        assert!(line(&mut next, 1024).is_err());
+        assert_eq!(exchange(&mut client(&direct, addr), current)["ok"], false);
+        upstream.join().unwrap();
     }
 
     #[test]
@@ -925,6 +1483,7 @@ mod tests {
             Ipv4Addr::LOCALHOST,
             None,
             Some(settings::Settings {
+                auto_port: false,
                 port: 0,
                 fixed: None,
                 startup: Value::Null,
@@ -933,14 +1492,17 @@ mod tests {
         .unwrap();
         let upstream = thread::spawn(move || {
             let mut workers = vec![];
-            for _ in 0..5 {
+            for slot in 0..5 {
                 let socket = source.accept().unwrap().0;
                 workers.push(thread::spawn(move||{
                     let mut r=BufReader::new(socket);
                     let mut seq=0;
                     while let Ok(bytes)=line(&mut r,1024){
                         let req:Value=serde_json::from_slice(&bytes).unwrap();
-                        if seq==0{assert_eq!(req["base"],Value::Null);}
+                        if seq==0{
+                            assert_eq!(req["base"],Value::Null);
+                            assert_eq!(req["nativeController"]==true,cfg!(target_os="macos") && slot==0);
+                        }
                         seq+=1;
                         let response=json!({"ok":true,"copyOut":true,"copied":"中文🙂","desktop":true,"control":true,"instant":true,"video":{"kind":"full","size":[100,80],"seq":seq}});
                         writeln!(r.get_mut(),"{response}").unwrap();
@@ -1007,12 +1569,40 @@ mod tests {
     }
 
     #[test]
+    fn auto_port_uses_one_available_listener_on_the_requested_ip() {
+        let ip = Ipv4Addr::LOCALHOST;
+        let original = listen_at(ip, 0, false).unwrap();
+        let port = original.local_addr().unwrap().port();
+        assert!(matches!(
+            listen_at(ip, port, false).unwrap_err(),
+            "port_in_use" | "port_denied"
+        ));
+        let next = listen_at(ip, port, true).unwrap();
+        assert_eq!(next.local_addr().unwrap().ip(), ip);
+        assert_ne!(next.local_addr().unwrap().port(), port);
+        drop(original);
+        assert_eq!(
+            listen_at(ip, port, true)
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port(),
+            port
+        );
+        assert_eq!(
+            bind_error(&io::Error::from(io::ErrorKind::PermissionDenied)),
+            "port_denied"
+        );
+    }
+
+    #[test]
     fn configured_listener_and_both_credentials() {
         let endpoint = format!("pilot://127.0.0.1:1234#{}", "e".repeat(64));
         let source = || Source::parse(&endpoint).unwrap();
         let reserved = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = reserved.local_addr().unwrap().port();
         let settings = settings::Settings {
+            auto_port: false,
             startup: Value::Null,
             port,
             fixed: None,
@@ -1029,6 +1619,7 @@ mod tests {
             Ipv4Addr::LOCALHOST,
             None,
             Some(settings::Settings {
+                auto_port: false,
                 startup: Value::Null,
                 port,
                 fixed,
@@ -1151,6 +1742,8 @@ mod tests {
                 assert!(start.elapsed() < Duration::from_secs(4));
                 thread::sleep(Duration::from_millis(10));
             };
+            // macOS inherits O_NONBLOCK from the fixture listener.
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
@@ -1293,7 +1886,10 @@ mod tests {
             let mut reader = BufReader::new(socket);
             for base in [Value::Null, json!(1)] {
                 let req: Value = serde_json::from_slice(&line(&mut reader, 512).unwrap()).unwrap();
-                assert!(req == json!({"op":"live","base":base,"token":local_key}));
+                assert_eq!(
+                    req,
+                    expected_live(json!({"op":"live","base":base,"token":local_key}))
+                );
                 let response = json!({"ok":true,"frame":"private","window":{"title":"private","pid":41,"xid":22},
                     "controls":[{"id":"private"}],"control_delta":{"sensitive":"private"},
                     "video":{"kind":"full","seq":1,"blocks":[],"size":[100,50],"other":"private"}});
@@ -1522,6 +2118,7 @@ mod tests {
             serde_json::to_vec(&json!({"op":"live","base":5,"token":token,"input":input})).unwrap()
         };
         let mut grant = Grant {
+            modes: None,
             clipboard: false,
             copy_out: false,
             desktop: false,
@@ -1538,7 +2135,15 @@ mod tests {
         assert_eq!(authorize(&bytes, &secret, None), Err("read_only"));
         assert_eq!(
             authorize(&bytes, &secret, Some(&grant)),
-            Ok((Some(5), Some(valid), audio::Mode::Pcm, false))
+            Ok((
+                Some(5),
+                Some(valid),
+                audio::Mode::Pcm,
+                false,
+                None,
+                false,
+                Preview::Normal
+            ))
         );
         for event in [
             json!({"kind":"click","x":620,"y":0,"button":"left","count":1}),
@@ -1605,12 +2210,17 @@ mod tests {
             let read = |reader: &mut BufReader<TcpStream>| {
                 serde_json::from_slice::<Value>(&line(reader, 512).unwrap()).unwrap()
             };
-            assert!(read(&mut reader) == json!({"op":"live","base":null,"token":key}));
+            assert_eq!(
+                read(&mut reader),
+                expected_live(json!({"op":"live","base":null,"token":key}))
+            );
             let first = json!({"ok":true,"control":true,"inputOk":"private","video":{"kind":"full","seq":1,"size":[100,80]}});
             writeln!(reader.get_mut(), "{first}").unwrap();
             assert!(
                 read(&mut reader)
-                    == json!({"op":"live","base":1,"token":key,"input":[{"kind":"key","key":"enter"}]})
+                    == expected_live(
+                        json!({"op":"live","base":1,"token":key,"input":[{"kind":"key","key":"enter"}]})
+                    )
             );
             let second = json!({"ok":true,"control":false,"inputOk":true,"video":{"kind":"same","seq":2,"size":[100,80]}});
             writeln!(reader.get_mut(), "{second}").unwrap();
@@ -1730,6 +2340,53 @@ mod tests {
         ] {
             assert!(!grant.accepts(&bad));
         }
+    }
+
+    #[test]
+    fn resolution_requires_current_grant_and_advertised_pair() {
+        let packet = json!({"desktop":true,"control":true,"ok":true,
+            "video":{"kind":"full","size":[3840,2160],"seq":4},
+            "displayModes":{"modes":[[1920,1080],[1280,720]],"current":[1920,1080],"original":[1920,1080],"private":"ignored","output":"headless"}});
+        let clean = sanitize(&packet).unwrap();
+        assert!(clean["displayModes"].get("private").is_none());
+        assert_eq!(clean["displayModes"]["output"], "headless");
+        let permit = Grant::advertised(&clean).unwrap();
+        let event = json!({"kind":"resolution","width":1280,"height":720});
+        assert!(permit.accepts(&event));
+        assert!(permit.accepts(&json!({"kind":"resolution","restore":true})));
+        assert!(!permit.accepts(&json!({"kind":"resolution","width":1920,"height":720})));
+        let token = "b".repeat(64);
+        let secret: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        let request = |base: u64, quality: u64, events: Value| {
+            serde_json::to_vec(
+                &json!({"op":"live","token":token,"base":base,"quality":quality,"input":events}),
+            )
+            .unwrap()
+        };
+        assert!(authorize(&request(4, 2160, json!([event])), &secret, Some(&permit)).is_ok());
+        assert_eq!(
+            authorize(&request(3, 720, json!([event])), &secret, Some(&permit)),
+            Err("expired_frame")
+        );
+        assert_eq!(
+            authorize(&request(4, 900, json!([event])), &secret, Some(&permit)),
+            Err("bad_request")
+        );
+        assert_eq!(
+            authorize(
+                &request(4, 720, json!([event, event])),
+                &secret,
+                Some(&permit)
+            ),
+            Err("invalid_input")
+        );
+        assert_eq!(
+            authorize(&request(4, 720, json!([event])), &secret, None),
+            Err("read_only")
+        );
+        let mut bad = packet;
+        bad["displayModes"]["modes"] = json!([[0, 1]]);
+        assert!(sanitize(&bad).unwrap().get("displayModes").is_none());
     }
 
     #[test]

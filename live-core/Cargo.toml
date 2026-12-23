@@ -22,3 +22,19 @@ tungstenite = "0.28"
 
 [build-dependencies]
 flate2 = "1"
+
+[target.'cfg(any(windows,target_os="macos"))'.dependencies]
+blake3 = { version = "1.8", features = ["rayon"] }
+lz4_flex = { version = "0.13", default-features = false, features = ["std","safe-decode","safe-encode"] }
+rayon = "1.12"
+memchr = "2"
+jpeg-encoder = { version = "0.6.1", features = ["simd"] }
+
+[target.'cfg(any(windows,target_os="macos"))'.dev-dependencies]
+pilot-web = { path = "../web-live/wasm" }
+
+[target.'cfg(windows)'.dev-dependencies]
+openh264 = "0.9.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = {version="0.61.2", features=["Win32_Foundation","Win32_Security_Credentials","Win32_Security_Cryptography"]}

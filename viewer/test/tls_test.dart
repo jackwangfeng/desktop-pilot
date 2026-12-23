@@ -111,6 +111,10 @@ void main() {
       final address = '127.0.0.1:${server.port}';
       final stalled = Completer<void>();
       final received = <Object>[];
+      final lane = 'ef' * 32;
+      bool advertise = false;
+      SecureSocket? videoSocket;
+      final requested = Completer<void>();
       final sockets = <SecureSocket>[];
       addTearDown(() {
         for (final socket in sockets) {
@@ -128,6 +132,48 @@ void main() {
               .listen(
                 (line) {
                   received.add(jsonDecode(line));
+                  if (advertise) {
+                    final req = received.last as Map;
+                    if (req['op'] == 'input') {
+                      expect(socket, isNot(same(videoSocket)));
+                      expect(req['token'], lane);
+                      socket.writeln('{"ok":true,"inputOk":true}');
+                    } else if (req['base'] == null) {
+                      videoSocket = socket;
+                      socket.writeln(
+                        jsonEncode({
+                          'ok': true,
+                          'desktop': true,
+                          'control': true,
+                          'instant': true,
+                          'inputLane': lane,
+                          'controls': [],
+                          'window': {
+                            'title': 'Test',
+                            'rect': [0, 0, 1, 1],
+                            'xid': 0,
+                          },
+                          'video': {
+                            'seq': 1,
+                            'base': null,
+                            'kind': 'full',
+                            'size': [1, 1],
+                            'sha256': sha256.convert([0, 0, 0]).toString(),
+                            'blocks': [
+                              [
+                                0,
+                                0,
+                                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC',
+                              ],
+                            ],
+                          },
+                        }),
+                      );
+                    } else {
+                      requested.complete();
+                    }
+                    return;
+                  }
                   if ((received.last as Map)['base'] == 99) {
                     silent = true;
                     return;
@@ -178,6 +224,36 @@ void main() {
         throwsA(predicate<Object>((e) => connectionError(e).contains('授权'))),
       );
       expect(sockets.length, 4);
+
+      // Set PILOT_LIB to the native Rust decoder to exercise real frame FFI
+      // and two pinned TLS sockets with a blocked second video response.
+      if (Platform.environment.containsKey('PILOT_LIB')) {
+        advertise = true;
+        final dual = PilotTransport();
+        addTearDown(dual.close);
+        final first = await dual.read(null);
+        (await first.image!).dispose();
+        expect(dual.independentInput, isTrue);
+        final pending = expectLater(dual.read(first.seq), throwsStateError);
+        await requested.future.timeout(const Duration(seconds: 2));
+        final events = [
+          {'kind': 'move', 'x': 0, 'y': 0},
+        ];
+        for (int i = 0; i < 2; i++) {
+          await dual.sendInput(first.seq, events);
+          expect(received.last, {
+            'op': 'input',
+            'base': 1,
+            'input': events,
+            'token': lane,
+          });
+        }
+        expect(sockets.length, 6);
+        videoSocket!.writeln('{"ok":false,"error":"unavailable"}');
+        await pending;
+        expect(dual.independentInput, isFalse);
+        await expectLater(dual.sendInput(first.seq, events), throwsStateError);
+      }
     },
     skip: Platform.isLinux
         ? false

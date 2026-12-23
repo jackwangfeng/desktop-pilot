@@ -30,7 +30,11 @@ use windows::Win32::{
 use windows::core::BOOL;
 
 type Result<T> = std::result::Result<T, &'static str>;
-type Sample = (usize, usize, Vec<u8>, Value);
+#[path = "screen_modes.rs"]
+mod modes;
+pub use modes::Modes;
+
+type Sample<'a> = (usize, usize, &'a [u8], Value, Option<[i32; 4]>);
 
 struct Dpi(DPI_AWARENESS_CONTEXT);
 impl Dpi {
@@ -137,7 +141,9 @@ impl Display {
     pub fn verify(self) -> Result<()> {
         let _dpi = Dpi::enter()?;
         check_desktop()?;
-        if Self::read(HMONITOR(self.handle as *mut _))? != self {
+        use pilot_core::display::DisplayOutput;
+        let observed = Self::read(HMONITOR(self.handle as *mut _))?;
+        if self.replacement(&[observed], false).is_none() {
             return Err("display_changed");
         }
         Ok(())
@@ -247,7 +253,7 @@ impl Drop for Dib {
 }
 impl Dib {
     fn new(w: i32, h: i32, background: u8) -> Result<Self> {
-        if !(1..=2560).contains(&w) || !(1..=1600).contains(&h) {
+        if !(1..=3840).contains(&w) || !(1..=2160).contains(&h) {
             return Err("invalid_size");
         }
         let info = BITMAPINFO {
@@ -326,19 +332,23 @@ struct Cursor {
 }
 
 impl Cursor {
-    fn current() -> Option<Self> {
+    fn current() -> Option<CURSORINFO> {
         let mut info = CURSORINFO {
             cbSize: size_of::<CURSORINFO>() as u32,
             ..Default::default()
         };
+        // SAFETY: info is initialized and sized for the current ABI.
+        unsafe {
+            GetCursorInfo(&mut info).ok()?;
+        }
+        (info.flags == CURSOR_SHOWING && !info.hCursor.is_invalid()).then_some(info)
+    }
+
+    fn shape(info: CURSORINFO) -> Option<Self> {
         let mut shape = Icon(ICONINFO::default());
         let mut bitmap = BITMAP::default();
         // SAFETY: USER/GDI validate the handles and write to the supplied stack structs.
         unsafe {
-            GetCursorInfo(&mut info).ok()?;
-            if info.flags != CURSOR_SHOWING || info.hCursor.is_invalid() {
-                return None;
-            }
             let icon = HICON(info.hCursor.0);
             GetIconInfo(icon, &mut shape.0).ok()?;
             let mono = shape.0.hbmColor.is_invalid();
@@ -412,69 +422,358 @@ fn cursor_bgra(black: &[u8], white: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub fn capture(expected: Display, hd: bool, draw_cursor: bool) -> Result<Sample> {
-    let _dpi = Dpi::enter()?;
-    expected.verify()?;
-    let (sw, sh) = expected.size;
-    let (x, y) = expected.origin;
-    let (w, h) = if hd {
-        fit(sw, sh, 2560, 1600)
-    } else {
-        fit(sw, sh, 1600, 1200)
+fn stream_size((w, h): (i32, i32), hd: bool, quality: Option<u64>) -> (i32, i32) {
+    let (max_w, max_h) = match quality {
+        Some(720) => (1280, 720),
+        Some(1080) => (1920, 1080),
+        Some(1440) => (2560, 1440),
+        Some(2160) => (3840, 2160),
+        _ if hd => (2560, 1600),
+        _ => (1600, 1200),
     };
-    let mut surface = Dib::new(w, h, 0)?;
-    // SAFETY: the source is the selected rectangle of the desktop DC.
-    // The destination is a live 32-bit DIB of the specified output size.
-    unsafe {
-        let dc = GetDC(None);
-        if dc.is_invalid() {
-            return Err("desktop_unavailable");
-        }
-        let src = Desktop(dc);
-        let rop = SRCCOPY | CAPTUREBLT;
-        if (w, h) == expected.size {
-            BitBlt(surface.dc, 0, 0, w, h, Some(src.0), x, y, rop).map_err(|_| "capture_failed")?;
-        } else if SetStretchBltMode(surface.dc, HALFTONE) == 0
-            || !SetBrushOrgEx(surface.dc, 0, 0, None).as_bool()
-            || !StretchBlt(surface.dc, 0, 0, w, h, Some(src.0), x, y, sw, sh, rop).as_bool()
-        {
-            return Err("capture_failed");
-        }
+    fit(w, h, max_w, max_h)
+}
+
+#[path = "screen_dxgi.rs"]
+mod dxgi;
+#[path = "screen_output.rs"]
+mod output;
+#[path = "screen_power.rs"]
+mod power;
+#[path = "screen_cursor.rs"]
+mod stamp;
+#[path = "screen_stream.rs"]
+mod stream;
+pub use stream::Stream;
+
+// All surfaces live on the connection thread. Never share cached pixels
+// across viewers, monitor generations or output size changes.
+#[derive(Default)]
+pub struct Capture {
+    wait: bool,
+    revision: u64,
+    state: Option<Surfaces>,
+}
+struct Surfaces {
+    display: Display,
+    size: (i32, i32),
+    surface: Dib,
+    rgb: Vec<u8>,
+    duplication: Option<dxgi::Duplication>,
+    awake: Option<power::Awake>,
+    retry_after_wake: bool,
+    draw_cursor: bool,
+    trial: Trial,
+    cached: bool,
+    cursor: Option<(HICON, std::time::Instant, Value)>,
+}
+
+// Compare active frames only. Do not add a second capture to a viewer
+// request. Fast duplication paths never pay for a GDI probe.
+#[derive(Default)]
+struct Trial {
+    samples: [u128; 6],
+    count: usize,
+}
+impl Trial {
+    fn probing_gdi(&self) -> bool {
+        (3..6).contains(&self.count)
     }
-    let mut packet = json!([]);
-    if let Some(mut cursor) = Cursor::current() {
-        cursor.pos.x -= x;
-        cursor.pos.y -= y;
-        if draw_cursor {
-            if (0..sw).contains(&cursor.pos.x) && (0..sh).contains(&cursor.pos.y) {
-                let scale = |n: i32, output: i32, input: i32| {
-                    (n as f64 * output as f64 / input as f64).round() as i32
-                };
-                cursor.draw(
-                    &mut surface,
-                    scale(cursor.pos.x - cursor.hx, w, sw),
-                    scale(cursor.pos.y - cursor.hy, h, sh),
-                    scale(cursor.w, w, sw).max(1),
-                    scale(cursor.h, h, sh).max(1),
-                )?;
+    fn observe(&mut self, micros: u128) -> bool {
+        if self.count >= 6 {
+            return false;
+        }
+        self.samples[self.count] = micros;
+        self.count += 1;
+        if self.count == 3 {
+            self.samples[..3].sort_unstable();
+            if self.samples[1] < 25_000 {
+                self.count = 6;
             }
-        } else if let Some(shape) = cursor.packet() {
-            packet = shape;
+        } else if self.count == 6 {
+            self.samples[3..].sort_unstable();
+            return self.samples[4] * 4 < self.samples[1] * 3;
+        }
+        false
+    }
+}
+
+fn convert(bgra: &[u8], rgb: &mut [u8]) {
+    assert_eq!(bgra.len() % 4, 0);
+    assert_eq!(bgra.len() / 4 * 3, rgb.len());
+    #[cfg(target_arch = "x86_64")]
+    if bgra.len() >= 64 && std::arch::is_x86_feature_detected!("ssse3") {
+        // SAFETY: feature detected; complete 16-pixel groups only.
+        let groups = bgra.len() / 64;
+        unsafe {
+            convert_packed(bgra, rgb, groups);
+        }
+        return convert_scalar(&bgra[groups * 64..], &mut rgb[groups * 48..]);
+    }
+    convert_scalar(bgra, rgb);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn convert_packed(src: &[u8], dst: &mut [u8], groups: usize) {
+    use std::arch::x86_64::*;
+    let rgb = _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1);
+    for i in 0..groups {
+        // Four 16-byte loads each become twelve RGB bytes. Pack them
+        // into exactly three unaligned stores, with no row overrun.
+        unsafe {
+            let from = src.as_ptr().add(i * 64);
+            let to = dst.as_mut_ptr().add(i * 48);
+            let a = _mm_shuffle_epi8(_mm_loadu_si128(from.cast()), rgb);
+            let b = _mm_shuffle_epi8(_mm_loadu_si128(from.add(16).cast()), rgb);
+            let c = _mm_shuffle_epi8(_mm_loadu_si128(from.add(32).cast()), rgb);
+            let d = _mm_shuffle_epi8(_mm_loadu_si128(from.add(48).cast()), rgb);
+            _mm_storeu_si128(to.cast(), _mm_or_si128(a, _mm_slli_si128::<12>(b)));
+            _mm_storeu_si128(
+                to.add(16).cast(),
+                _mm_or_si128(_mm_srli_si128::<4>(b), _mm_slli_si128::<8>(c)),
+            );
+            _mm_storeu_si128(
+                to.add(32).cast(),
+                _mm_or_si128(_mm_srli_si128::<8>(c), _mm_slli_si128::<4>(d)),
+            );
         }
     }
-    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
-    for px in surface.read()?.chunks_exact(4) {
-        rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+}
+
+fn convert_scalar(bgra: &[u8], rgb: &mut [u8]) {
+    for (src, dst) in bgra.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
+        dst.copy_from_slice(&[src[2], src[1], src[0]]);
     }
-    expected.verify()?;
-    Ok((w as usize, h as usize, rgb, packet))
+}
+
+impl Capture {
+    #[cfg(test)]
+    pub fn backend(&self) -> &'static str {
+        if self.state.as_ref().is_some_and(|s| s.duplication.is_some()) {
+            "DXGI"
+        } else {
+            "GDI"
+        }
+    }
+    pub fn capture(
+        &mut self,
+        expected: Display,
+        hd: bool,
+        quality: Option<u64>,
+        draw_cursor: bool,
+    ) -> Result<Sample<'_>> {
+        let _dpi = Dpi::enter()?;
+        expected.verify()?;
+        let (w, h) = stream_size(expected.size, hd, quality);
+        if self.state.as_ref().is_none_or(|s| {
+            s.display != expected || s.size != (w, h) || s.draw_cursor != draw_cursor
+        }) {
+            self.state = None;
+            let awake = power::Awake::for_display(expected);
+            self.state = Some(Surfaces {
+                display: expected,
+                size: (w, h),
+                surface: Dib::new(w, h, 0)?,
+                rgb: vec![0; (w * h * 3) as usize],
+                duplication: dxgi::Duplication::open(expected),
+                retry_after_wake: awake.is_some(),
+                awake,
+                draw_cursor,
+                trial: Trial::default(),
+                cached: false,
+                cursor: None,
+            });
+        }
+        let state = self.state.as_mut().unwrap();
+        if let Some(awake) = state.awake.as_mut() {
+            awake.tick();
+        }
+        let (sw, sh) = expected.size;
+        let (x, y) = expected.origin;
+        let start = std::time::Instant::now();
+        // Monitor power messages are asynchronous. Allow one fresh DXGI
+        // attempt after a GDI frame if the initial acquisition timed out.
+        if state.duplication.is_none() && state.retry_after_wake {
+            state.retry_after_wake = false;
+            state.duplication = dxgi::Duplication::open(expected);
+        }
+        let probe = state.trial.probing_gdi();
+        let direct = (w, h) == expected.size && !draw_cursor;
+        let had_reference = state.cached;
+        let updated = if probe {
+            None
+        } else {
+            let result = state.duplication.as_mut().and_then(|dup| {
+                dup.update(
+                    self.wait,
+                    direct.then_some(state.rgb.as_mut_slice()),
+                    state.cached,
+                )
+            });
+            if result.is_none() {
+                state.duplication = None;
+            } else {
+                state.retry_after_wake = false;
+            }
+            result
+        };
+        let redraw = updated.is_none()
+            || (!direct && (updated == Some(true) || draw_cursor || !state.cached));
+        // Clear before drawing, so failures and GDI probes cannot make
+        // DXGI report old RGB data as a fresh image.
+        state.cached = false;
+        let surface = &mut state.surface;
+        if redraw {
+            // SAFETY: the source is either the matching monitor's current
+            // DXGI bitmap or the selected rectangle of the input desktop.
+            unsafe {
+                let desktop;
+                let (src, sx, sy, rop) =
+                    if let Some(dup) = state.duplication.as_ref().filter(|_| !probe) {
+                        (
+                            dup.pixels.as_ref().ok_or("capture_failed")?.dc,
+                            0,
+                            0,
+                            SRCCOPY,
+                        )
+                    } else {
+                        let dc = GetDC(None);
+                        if dc.is_invalid() {
+                            return Err("desktop_unavailable");
+                        }
+                        desktop = Desktop(dc);
+                        (desktop.0, x, y, SRCCOPY | CAPTUREBLT)
+                    };
+                if (w, h) == expected.size {
+                    BitBlt(surface.dc, 0, 0, w, h, Some(src), sx, sy, rop)
+                        .map_err(|_| "capture_failed")?;
+                } else if SetStretchBltMode(surface.dc, HALFTONE) == 0
+                    || !SetBrushOrgEx(surface.dc, 0, 0, None).as_bool()
+                    || !StretchBlt(surface.dc, 0, 0, w, h, Some(src), sx, sy, sw, sh, rop).as_bool()
+                {
+                    return Err("capture_failed");
+                }
+            }
+        }
+        let mut packet = json!([]);
+        if let Some(info) = Cursor::current() {
+            if draw_cursor {
+                if let Some(mut cursor) = Cursor::shape(info) {
+                    cursor.pos.x -= x;
+                    cursor.pos.y -= y;
+                    if (0..sw).contains(&cursor.pos.x) && (0..sh).contains(&cursor.pos.y) {
+                        let scale = |n: i32, output: i32, input: i32| {
+                            (n as f64 * output as f64 / input as f64).round() as i32
+                        };
+                        cursor.draw(
+                            surface,
+                            scale(cursor.pos.x - cursor.hx, w, sw),
+                            scale(cursor.pos.y - cursor.hy, h, sh),
+                            scale(cursor.w, w, sw).max(1),
+                            scale(cursor.h, h, sh).max(1),
+                        )?;
+                    }
+                }
+            } else {
+                // GetIconInfo allocates new GDI bitmaps. Refresh periodically
+                // for animated cursors or recycled handles, and on shape change.
+                let icon = HICON(info.hCursor.0);
+                if let Some((_, _, value)) = state.cursor.as_ref().filter(|(old, at, _)| {
+                    *old == icon && at.elapsed() < std::time::Duration::from_millis(250)
+                }) {
+                    packet = value.clone();
+                } else if let Some(shape) = Cursor::shape(info).and_then(|c| c.packet()) {
+                    state.cursor = Some((icon, std::time::Instant::now(), shape.clone()));
+                    packet = shape;
+                } else {
+                    state.cursor = None;
+                }
+            }
+        } else {
+            state.cursor = None;
+        }
+        if redraw {
+            convert(surface.read()?, &mut state.rgb);
+        }
+        expected.verify()?;
+        // After a GDI probe DXGI can return an unchanged presentation
+        // while still rebuilding all RGB rows. Invalidate recycled buffers.
+        if updated != Some(false) || redraw || !had_reference {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        state.cached = updated.is_some();
+        if state
+            .duplication
+            .as_ref()
+            .is_some_and(|d| !direct || !d.system_memory)
+            && updated != Some(false)
+            && state.trial.observe(start.elapsed().as_micros())
+        {
+            state.duplication = None;
+        }
+        let damage = state
+            .duplication
+            .as_ref()
+            .and_then(|d| d.damage)
+            .filter(|_| direct && updated == Some(true))
+            .map(|r| [r.left, r.top, r.right, r.bottom]);
+        Ok((w as usize, h as usize, &state.rgb, packet, damage))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn bench_prefers_fast_duplication_and_rejects_gdi_noise() {
+        let mut fast = Trial::default();
+        for t in [130_000, 4000, 5000] {
+            assert!(!fast.observe(t));
+        }
+        assert!(!fast.probing_gdi());
+        for (gdi, switch) in [(30_000, true), (59_000, false)] {
+            let mut slow = Trial::default();
+            for t in [50_000, 60_000, 90_000] {
+                assert!(!slow.observe(t));
+            }
+            assert!(slow.probing_gdi());
+            assert!(!slow.observe(gdi));
+            assert!(!slow.observe(200_000));
+            assert_eq!(slow.observe(gdi), switch);
+            assert!(!slow.probing_gdi());
+        }
+    }
+    #[test]
+    fn vector_tail_and_unaligned_rows_match_scalar() {
+        for n in (0..80).chain([2559, 2560, 2561]) {
+            let input: Vec<_> = (0..n * 4 + 1).map(|i| (i * 31 + 7) as u8).collect();
+            let mut actual = vec![144; n * 3 + 7];
+            let mut expected = actual.clone();
+            convert(&input[1..], &mut actual[3..3 + n * 3]);
+            convert_scalar(&input[1..], &mut expected[3..3 + n * 3]);
+            assert_eq!(actual, expected);
+        }
+    }
+    #[test]
+    fn pixel_order_ignores_alpha() {
+        let mut rgb = [0; 6];
+        convert(&[1, 2, 3, 4, 5, 6, 7, 8], &mut rgb);
+        assert_eq!(rgb, [3, 2, 1, 7, 6, 5]);
+    }
+    #[test]
     fn scale_and_bounds() {
+        for (quality, size) in [
+            (720, (1280, 720)),
+            (1080, (1920, 1080)),
+            (1440, (2560, 1440)),
+            (2160, (3840, 2160)),
+        ] {
+            assert_eq!(stream_size((3840, 2160), true, Some(quality)), size);
+            assert_eq!(stream_size((640, 480), true, Some(quality)), (640, 480));
+        }
+        assert_eq!(stream_size((3840, 2160), true, None), (2560, 1440));
+        assert_eq!(stream_size((3840, 2160), false, None), (1600, 900));
         assert_eq!(fit(3840, 2160, 2560, 1600), (2560, 1440));
         assert_eq!(fit(1920, 1080, 1600, 1200), (1600, 900));
         assert_eq!(fit(768, 1024, 1600, 1200), (768, 1024));
@@ -491,5 +790,49 @@ mod tests {
             [0, 32, 80, 128, 0, 0, 0, 0]
         );
         assert!(cursor_bgra(&[255, 255, 255, 0], &[0, 0, 0, 0]).is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an interactive desktop; only prints timing data"]
+fn compare_capture() {
+    let display = select(None).unwrap();
+    let mut capture = Capture::default();
+    let t = std::time::Instant::now();
+    capture.capture(display, true, None, false).unwrap();
+    println!(
+        "{} setup and first frame {:?}",
+        capture.backend(),
+        t.elapsed()
+    );
+    let available = capture.backend() == "DXGI";
+    for mode in ["normal", "force readback", "GDI"] {
+        if !available && mode != "normal" {
+            break;
+        }
+        if mode == "GDI" {
+            capture.state.as_mut().unwrap().duplication = None;
+        }
+        let mut samples = vec![];
+        for _ in 0..14 {
+            // Force a full staging-to-RGB conversion even when DXGI reports
+            // no changes. This is not a GPU rendering or encoding benchmark.
+            if mode == "force readback" {
+                capture.state.as_mut().unwrap().cached = false;
+            }
+            let start = std::time::Instant::now();
+            capture.capture(display, true, None, false).unwrap();
+            samples.push(start.elapsed());
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        samples.sort_unstable();
+        println!(
+            "{} {mode} min {:?} p50 {:?} max {:?}",
+            capture.backend(),
+            samples[0],
+            samples[7],
+            samples[13]
+        );
     }
 }

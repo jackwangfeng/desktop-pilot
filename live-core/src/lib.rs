@@ -2,9 +2,13 @@
 //! Only platform adapters read controls, capture pixels or issue native actions.
 pub mod direct;
 mod direct_ffi;
+pub mod display;
 mod encoder;
 mod ffi;
 mod transfer;
+mod update;
+#[cfg(windows)]
+mod credentials;
 pub use encoder::Encoder;
 
 use serde_json::{Value, json};
@@ -48,7 +52,7 @@ impl<'a> Sample<'a> {
             input["width"].as_u64().unwrap_or(0),
             input["height"].as_u64().unwrap_or(0),
         );
-        if !(1..=2560).contains(&w) || !(1..=1600).contains(&h) || rgb.len() != (w * h * 3) as usize
+        if !(1..=3840).contains(&w) || !(1..=2160).contains(&h) || rgb.len() != (w * h * 3) as usize
         {
             return Err("unsupported_window_size");
         }
@@ -120,6 +124,23 @@ impl Session {
                 return Err("bad_request");
             }
             let s = sample.ok_or("invalid_frame")?;
+            #[cfg(any(windows, target_os = "macos"))]
+            if req["fastDesktop"] == true {
+                self.encoder.compact_preview = req["compactPreview"] == true;
+                let packet = self.encoder.encode_motion(
+                    s.pixels,
+                    s.width,
+                    s.height,
+                    base,
+                    req["motionCopy"] == true,
+                    req["adaptiveMotion"] == true,
+                    req["cacheBackground"] == true,
+                    req["previewRepair"] == true,
+                    serde_json::from_value(req["damage"].clone()).ok(),
+                    (req["hardwarePreview"] == true).then_some(video),
+                )?;
+                return Ok(json!({"ok":true,"video":packet}));
+            }
             let packet = self
                 .encoder
                 .encode(s.pixels, s.width, s.height, base, &codecs, video)?;
@@ -168,6 +189,23 @@ impl Session {
         }
         if op == "observe" && sample.is_some() {
             return Err("bad_request");
+        }
+        // Keep pixel-backed action leases even when no pixels are sent. A
+        // controls-only read cannot acknowledge or advance a decoder baseline.
+        if op == "live" && req["controls_only"] == true {
+            if !stable {
+                return Err("unstable_window");
+            }
+            self.control_base = None;
+            let frame = token()?;
+            self.lease = Some(Lease {
+                token: frame.clone(),
+                issued: Instant::now(),
+                state: state.clone(),
+                image,
+            });
+            return Ok(json!({"ok":true, "controls_only":true, "frame":frame,
+                "window":state["window"], "controls":controls}));
         }
         let mut out = json!({"ok":true});
         let mut reuse = false;
@@ -344,6 +382,44 @@ mod tests {
         );
         assert_eq!(
             s.process(&req, &[0; 3], &mut |_, _| None),
+            Err("expired_frame")
+        );
+    }
+
+    #[test]
+    fn controls_only_keeps_pixel_checks_without_advancing_video() {
+        let mut s = Session::new(true);
+        let mut input = observe(&mut s);
+        let read = json!({"op":"live","controls_only":true});
+        input["request"] = read.clone();
+        let frame = s.process(&input, &[0; 3], &mut |_, _| panic!()).unwrap();
+        assert!(frame.get("video").is_none());
+        assert_eq!(frame["controls"], input["state"]["controls"]);
+        assert_eq!(s.encoder.seq(), 1);
+        input["request"] = json!({"op":"invoke","id":"ok","frame":frame["frame"]});
+        assert_eq!(
+            s.process(&input, &[1; 3], &mut |_, _| None),
+            Err("stale_image")
+        );
+        assert_eq!(
+            s.process(&input, &[0; 3], &mut |_, _| None),
+            Err("expired_frame")
+        );
+        input["request"] = read;
+        input["after"]["controls"][0]["enabled"] = json!(false);
+        assert_eq!(
+            s.process(&input, &[0; 3], &mut |_, _| None),
+            Err("unstable_window")
+        );
+        input["after"] = input["state"].clone();
+        let frame = s.process(&input, &[0; 3], &mut |_, _| None).unwrap();
+        input["request"] = json!({"op":"invoke","id":"ok","frame":frame["frame"]});
+        assert_eq!(
+            s.process(&input, &[0; 3], &mut |_, _| None).unwrap()["execute"],
+            true
+        );
+        assert_eq!(
+            s.process(&input, &[0; 3], &mut |_, _| None),
             Err("expired_frame")
         );
     }
