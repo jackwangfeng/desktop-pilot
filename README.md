@@ -2,17 +2,17 @@
 
 **给人和 AI Agent 共用的远程桌面。** 人可以看屏幕、操作键鼠，Agent 可以通过 CLI 或 MCP 读取授权窗口的图像和控件，执行动作后再检查界面结果。
 
-[下载桌面预览版](https://desktop.zzss.fun/#download) · [连接指南](docs/id-login.md) · [AI 客户端](docs/ai-client.md) · [网页对照实验](docs/freefall-0.12.md) · [Apache-2.0](LICENSE)
+[下载 DesktopPilot 0.18.0](https://desktop.zzss.fun/#download) · [连接指南](docs/id-login.md) · [AI 客户端](docs/ai-client.md) · [网页对照实验](docs/freefall-2026-12-23.md) · [Apache-2.0](LICENSE)
 
 | 平台 | 查看与控制远端 | 共享本机 |
 | --- | --- | --- |
-| Windows x64、macOS 14.2+ Apple Silicon | Flutter 原生应用 | 应用内共享 |
+| Windows 10/11 x64、macOS 14.2+ Apple Silicon | Flutter 原生应用 | 应用内共享 |
 | Linux x64 | Flutter 查看器、CLI 和 MCP | 实验性 X11 脚本 |
 | 浏览器 | Flutter Web + Rust/WASM | 仅查看端 |
 
-[0.17.0 发布说明和升级步骤](docs/release-0.17.md) · [设备通讯录](docs/contacts.md) · [文件与图片](docs/files.md) · [检查更新](docs/updates.md)
+[0.18.0 发布说明和升级步骤](docs/release-0.18.md) · [设备通讯录](docs/contacts.md) · [文件与图片](docs/files.md) · [检查更新](docs/updates.md)
 
-[模型接入与任务执行](docs/pilot-agent.md) · [视觉决策实验](docs/vision-compare.md) · [可选聊天技能](skills/wxgw-chat/SKILL.md)
+[模型接入与任务执行](docs/pilot-agent.md) · [实时视觉决策](docs/live-vision.md) · [切换视觉模型与技能回放](docs/visual-router.md) · [本地长期记忆与复测](docs/task-memory.md) · [自动学习与回放](docs/pilot-agent.md#自动学习与回放) · [视觉决策实验](docs/vision-compare.md) · [可选聊天技能](skills/wxgw-chat/SKILL.md)
 
 ## 连接第一台电脑
 
@@ -59,7 +59,8 @@ Windows 交叉编译请按[引擎和工具链准备说明](docs/combined.md)运�
 - [live-core](live-core) 提供 Rust 传输、认证、会话和增量画面处理。[relay](relay) 是独立的中继工作区。
 - [viewer](viewer) 包含 Flutter 客户端。[macos](macos) 使用 Swift 和系统框架采集与控制，[windows-agent](windows-agent) 使用 Rust 和 Windows API。
 - [web-live/wasm](web-live/wasm) 包含解码、CLI 和 MCP。[tests](tests) 包含隔离桌面、Office 和网页任务。
-- [网页原始结果](docs/freefall-0.12.csv) 记录 20 个站点的 28 轮开发回归。双方共用执行器，结果只衡量该配置下的任务完成情况。
+- [MiniSkydive 同机对照](docs/miniskydive-2026-12-24.md) 分开报告预先给定动作和同一模型自主操作的结果。
+- [网页原始结果](docs/freefall-2026-12-23.csv) 记录 20 个站点的 28 轮开发回归。双方共用执行器，结果只衡量该配置下的任务完成情况。
 
 ## 许可
 
@@ -116,6 +117,8 @@ Windows 0.15.5 起，普通局域网共享默认自动选端口，首次尝试 T
 运行 `tests/office/match.sh --web` 对比商品比价、访客草稿和多步预约。运行 `tests/office/match.sh --selenium` 测试公开网页双字段输入，保持表单未提交。见[操作范围、录屏和核验方法](docs/web.md)。
 
 ## 流式动作执行
+
+通用 CLI 可选用 [adaptive 自适应决策](docs/adaptive.md)，支持推理时复查画面、遇阻复核和已学流程本地回放。
 
 用 `scripts/office.sh --stream-actions --seed 42` 让 BW 27B 边生成指令边操作，或用 `--joy-stream` 测试 GPU 0 JoyAI。运行 `tests/office/match.sh --stream-actions` 复测六组任务，`tests/office/match.sh --repeat-save` 对比正确落盘时间。见[流式执行、异常处理和对照结果](docs/stream-actions.md)。
 

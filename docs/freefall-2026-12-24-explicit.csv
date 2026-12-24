@@ -1,0 +1,9 @@
+mode,case,tier,engine,verified,reported,setup_ms,app_ms,requests,error,actions,front_kept
+background,0,simple,ff,1,True,,652.4,,,Locate,True
+background,0,simple,dp,1,True,312.8,580.4,1,,Locate,True
+background,1,medium,dp,1,True,326.2,598.7,1,,Validate,True
+background,1,medium,ff,1,True,,784.4,,,Validate,True
+background,2,complex,ff,0,False,,,,,,True
+background,2,complex,dp,1,True,307.1,2157.5,4,,Start|Details|Summary|Done,True
+background,3,complex,dp,1,True,312.9,1477.9,3,,Continue|Confirm|Finish,True
+background,3,complex,ff,1,True,,3212.7,,,Continue|Confirm|Finish,True

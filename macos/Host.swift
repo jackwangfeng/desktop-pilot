@@ -57,6 +57,7 @@ import IOKit.pwr_mgt
                           _ events: [Object]?) -> Bool {
     guard let host = inputOwner, let session = host.active else { return false }
     if host.resident { host.refreshConsole() }
+    if host.screenLocked && events?.contains(where: { $0["kind"] as? String == "pasteText" }) == true { return false }
     let enabled = host.allow.state == .on && host.permitsView(true) &&
       (!host.screenLocked || (host.resident && host.allowLock))
     return session.directInput(generation, Int(width), Int(height), enabled ? events : nil)
@@ -70,6 +71,7 @@ import IOKit.pwr_mgt
   let panel = ShareWindow(
     contentRect: NSRect(x: 0, y: 0, width: 668, height: 646),
     styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+  private var chatWindows: Task<Void, Never>?
   var active: LiveSession?
   var server: LocalSocket?
   var directory: String?
@@ -577,6 +579,13 @@ import IOKit.pwr_mgt
         if let listener, direct.state == .on, allow.state == .on, !aiMode {
           Self.inputOwner = self
           dp_direct_input(listener, pilotSubmitInput)
+          chatWindows = Task { [weak self, weak session] in
+            await ChatWindows().run {
+              guard let self, let session, self.active === session else { return false }
+              return !session.displayPaused && !self.screenLocked && self.canResumeDesktop &&
+                self.suspendedBy.isEmpty && self.allow.state == .on
+            }
+          }
         }
         if let listener, direct.state == .on, allow.state == .on, clipboard.state == .on {
           Self.clipboardGeneration &+= 1
@@ -859,6 +868,8 @@ import IOKit.pwr_mgt
 
   @objc func shutdown() { stop() }
   func stop() {
+    chatWindows?.cancel()
+    chatWindows = nil
     releaseDisplayWake()
     resident = false
     allowLock = false
@@ -958,7 +969,7 @@ import IOKit.pwr_mgt
   }
 }
 
-private func validClipText(_ text: String) -> Bool {
+func validClipText(_ text: String) -> Bool {
   guard (1...2048).contains(text.utf8.count), !text.utf8.contains(0) else { return false }
   let lower = text.lowercased()
   return !lower.contains("pilot+ai://") && !lower.contains("pilot+file://") && !lower.contains("pilot+relay://") && !lower.contains("pilot+tls://") && !lower.contains("pilot://") && !lower.contains("#web=")

@@ -357,6 +357,7 @@ class _Rust {
       desktop: m['desktop'] == true,
       instant: m['instant'] == true,
       ime: secure && m['ime'] == true,
+      pasteText: secure && m['pasteText'] == true,
       pointer: hasPointer ? _cursor.update(m['cursor']) : null,
       inputOk: m['inputOk'] as bool?,
     );

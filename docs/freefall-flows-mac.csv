@@ -1,0 +1,16 @@
+trial,variant,term,engine,verified,app_ms,return_ms,setup_ms,model_turns
+0,learn,Hazel,dp,1,2203.2,2295,,2
+0,learn,Hazel,ff,1,682.3,1610,,2
+1,same,Hazel,ff,1,382.6,390,,0
+1,same,Hazel,dp,1,1237.7,1333,,0
+2,new,Lilac,dp,1,1204.3,1295,,0
+2,new,Lilac,ff,1,354.7,370,,0
+3,layout,Birch,ff,1,150.9,160,,0
+3,layout,Birch,dp,1,1194.3,1289,,0
+4,layout,Olive,dp,1,1204.5,1322,,0
+4,layout,Olive,ff,1,380.8,390,,0
+0,learn,Hazel,warm,1,303.0,370,384.0,1
+1,same,Hazel,warm,1,49.0,148,312.8,0
+2,new,Lilac,warm,1,41.9,118,320.0,0
+3,layout,Birch,warm,1,104.9,143,324.8,0
+4,layout,Olive,warm,1,40.5,103,308.3,0

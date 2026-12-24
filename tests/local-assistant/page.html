@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<title>Pilot Assistant Lab</title>
+<style>
+body{font:24px system-ui;margin:70px}
+button,input{font:inherit;padding:12px;margin:12px}
+</style>
+<h1>本地预览测试</h1>
+<form>
+  <input aria-label="城市" placeholder="城市" id="city">
+  <button type="submit">预览</button>
+</form>
+<script>
+const city = document.getElementById("city");
+document.querySelector("form").addEventListener("submit", event => {
+  event.preventDefault();
+  document.title = "Pilot Assistant Lab " + city.value;
+});
+city.addEventListener("input", () => setTimeout(() => {
+  if (document.title === "Pilot Assistant Lab") document.title = "Pilot Assistant Input " + city.value;
+}, 1200));
+</script>
+</html>

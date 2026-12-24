@@ -1,0 +1,637 @@
+{
+  "sha256": {
+    "linux": {
+      "target/release/pilot-agent": "aec49a923a333792d1a121010ca8a0a023a22f0d090ba7622df220d8d46b2797",
+      "target/release/pilot-resident": "6ec5d8a33eb8edc7489314f9644a7bc71c18ef3417b4be1be87861a44b40d4af"
+    },
+    "mac": {
+      "recover/libpilot_host.dylib": "b6bec8c1fb36605c7ea3e09a927ae5b3335fec00048253e4a14b24fd8cb85411",
+      "recover/pilot-agent": "ac166863bd9350a664f7119be015fd15cb913087fb4fea37febb544a77bd5e82",
+      "recover/pilot-cli": "e6cae859ab802b8c395953c71d0919a3a49a4ea06f2787b4d9a0ecc55dab81dc",
+      "recover/pilot-resident": "31978a5e489b78a89b9af03fc639bb6eaf7371d50ccb575fc83a911e64a1eeaf"
+    }
+  },
+  "mac": [
+    {
+      "kind": "Form",
+      "mode": "recover",
+      "drop": 1,
+      "ops": [
+        "set_text",
+        "verify_text",
+        "set_text",
+        "invoke"
+      ],
+      "statuses": [
+        "fields_pending_verification",
+        "receipt_verified",
+        "receipt_verified"
+      ],
+      "errors": [
+        "outcome_unknown",
+        null,
+        "already_satisfied"
+      ],
+      "checked": 1,
+      "result": {
+        "kind": "Form",
+        "mode": "recover",
+        "trial": 1,
+        "variant": "same",
+        "verified": true,
+        "passed": true,
+        "app_ms": 1125.5,
+        "setup_ms": null,
+        "return_ms": 338,
+        "model_turns": 0,
+        "error": null
+      }
+    },
+    {
+      "kind": "Form",
+      "mode": "recover",
+      "drop": 2,
+      "ops": [
+        "set_text",
+        "set_text",
+        "verify_text",
+        "verify_text",
+        "invoke"
+      ],
+      "statuses": [
+        "fields_pending_verification",
+        "receipt_verified",
+        "receipt_verified"
+      ],
+      "errors": [
+        "outcome_unknown",
+        null,
+        "already_satisfied"
+      ],
+      "checked": 2,
+      "result": {
+        "kind": "Form",
+        "mode": "recover",
+        "trial": 2,
+        "variant": "layout",
+        "verified": true,
+        "passed": true,
+        "app_ms": 544.7,
+        "setup_ms": null,
+        "return_ms": 341,
+        "model_turns": 0,
+        "error": null
+      }
+    },
+    {
+      "kind": "Form",
+      "mode": "recover",
+      "drop": 3,
+      "ops": [
+        "set_text",
+        "set_text",
+        "invoke"
+      ],
+      "statuses": [
+        "button_unconfirmed",
+        "button_unconfirmed",
+        "button_unconfirmed"
+      ],
+      "errors": [
+        "outcome_unknown",
+        "already_satisfied",
+        "already_satisfied"
+      ],
+      "checked": null,
+      "result": {
+        "kind": "Form",
+        "mode": "recover",
+        "trial": 3,
+        "variant": "same",
+        "verified": true,
+        "passed": true,
+        "app_ms": 291.3,
+        "setup_ms": null,
+        "return_ms": null,
+        "model_turns": 0,
+        "error": "already_satisfied"
+      }
+    },
+    {
+      "kind": "Form",
+      "mode": "kill",
+      "drop": 1,
+      "ops": [
+        "set_text",
+        "verify_text",
+        "set_text",
+        "invoke"
+      ],
+      "statuses": [
+        "fields_pending_verification",
+        "receipt_verified",
+        "receipt_verified"
+      ],
+      "errors": [
+        "sigkill",
+        null,
+        "already_satisfied"
+      ],
+      "checked": 1,
+      "result": {
+        "kind": "Form",
+        "mode": "kill",
+        "trial": 1,
+        "variant": "same",
+        "verified": true,
+        "passed": true,
+        "app_ms": 453.8,
+        "setup_ms": null,
+        "return_ms": 327,
+        "model_turns": 0,
+        "error": null
+      }
+    },
+    {
+      "kind": "Form",
+      "mode": "kill",
+      "drop": 2,
+      "ops": [
+        "set_text",
+        "set_text",
+        "verify_text",
+        "verify_text",
+        "invoke"
+      ],
+      "statuses": [
+        "fields_pending_verification",
+        "receipt_verified",
+        "receipt_verified"
+      ],
+      "errors": [
+        "sigkill",
+        null,
+        "already_satisfied"
+      ],
+      "checked": 2,
+      "result": {
+        "kind": "Form",
+        "mode": "kill",
+        "trial": 2,
+        "variant": "layout",
+        "verified": true,
+        "passed": true,
+        "app_ms": 538.5,
+        "setup_ms": null,
+        "return_ms": 333,
+        "model_turns": 0,
+        "error": null
+      }
+    },
+    {
+      "kind": "Form",
+      "mode": "kill",
+      "drop": 3,
+      "ops": [
+        "set_text",
+        "set_text",
+        "invoke"
+      ],
+      "statuses": [
+        "button_unconfirmed",
+        "button_unconfirmed",
+        "button_unconfirmed"
+      ],
+      "errors": [
+        "sigkill",
+        "already_satisfied",
+        "already_satisfied"
+      ],
+      "checked": null,
+      "result": {
+        "kind": "Form",
+        "mode": "kill",
+        "trial": 3,
+        "variant": "same",
+        "verified": true,
+        "passed": true,
+        "app_ms": 301.7,
+        "setup_ms": null,
+        "return_ms": null,
+        "model_turns": 0,
+        "error": "already_satisfied"
+      }
+    },
+    {
+      "kind": "Form",
+      "mode": "conflict",
+      "drop": 1,
+      "ops": [
+        "set_text",
+        "verify_text",
+        "verify_text"
+      ],
+      "statuses": [
+        "fields_pending_verification",
+        "fields_pending_verification",
+        "fields_pending_verification"
+      ],
+      "errors": [
+        "outcome_unknown",
+        "stale_controls",
+        "stale_controls"
+      ],
+      "checked": 0,
+      "result": {
+        "kind": "Form",
+        "mode": "conflict",
+        "trial": 1,
+        "variant": "same",
+        "verified": true,
+        "passed": true,
+        "app_ms": null,
+        "setup_ms": null,
+        "return_ms": 137,
+        "model_turns": 0,
+        "error": "stale_controls"
+      }
+    },
+    {
+      "kind": "Triple",
+      "mode": "recover",
+      "drop": 1,
+      "ops": [
+        "set_text",
+        "verify_text",
+        "set_text",
+        "set_text",
+        "invoke"
+      ],
+      "statuses": [
+        "fields_pending_verification",
+        "receipt_verified",
+        "receipt_verified"
+      ],
+      "errors": [
+        "outcome_unknown",
+        null,
+        "already_satisfied"
+      ],
+      "checked": 1,
+      "result": {
+        "kind": "Triple",
+        "mode": "recover",
+        "trial": 1,
+        "variant": "same",
+        "verified": true,
+        "passed": true,
+        "app_ms": 575.9,
+        "setup_ms": null,
+        "return_ms": 434,
+        "model_turns": 0,
+        "error": null
+      }
+    },
+    {
+      "kind": "Triple",
+      "mode": "recover",
+      "drop": 2,
+      "ops": [
+        "set_text",
+        "set_text",
+        "verify_text",
+        "verify_text",
+        "set_text",
+        "invoke"
+      ],
+      "statuses": [
+        "fields_pending_verification",
+        "receipt_verified",
+        "receipt_verified"
+      ],
+      "errors": [
+        "outcome_unknown",
+        null,
+        "already_satisfied"
+      ],
+      "checked": 2,
+      "result": {
+        "kind": "Triple",
+        "mode": "recover",
+        "trial": 2,
+        "variant": "layout",
+        "verified": true,
+        "passed": true,
+        "app_ms": 579.8,
+        "setup_ms": null,
+        "return_ms": 390,
+        "model_turns": 0,
+        "error": null
+      }
+    },
+    {
+      "kind": "Triple",
+      "mode": "recover",
+      "drop": 3,
+      "ops": [
+        "set_text",
+        "set_text",
+        "set_text",
+        "verify_text",
+        "verify_text",
+        "verify_text",
+        "invoke"
+      ],
+      "statuses": [
+        "fields_pending_verification",
+        "receipt_verified",
+        "receipt_verified"
+      ],
+      "errors": [
+        "outcome_unknown",
+        null,
+        "already_satisfied"
+      ],
+      "checked": 3,
+      "result": {
+        "kind": "Triple",
+        "mode": "recover",
+        "trial": 3,
+        "variant": "same",
+        "verified": true,
+        "passed": true,
+        "app_ms": 557.8,
+        "setup_ms": null,
+        "return_ms": 370,
+        "model_turns": 0,
+        "error": null
+      }
+    },
+    {
+      "kind": "Triple",
+      "mode": "recover",
+      "drop": 4,
+      "ops": [
+        "set_text",
+        "set_text",
+        "set_text",
+        "invoke"
+      ],
+      "statuses": [
+        "button_unconfirmed",
+        "button_unconfirmed",
+        "button_unconfirmed"
+      ],
+      "errors": [
+        "outcome_unknown",
+        "already_satisfied",
+        "already_satisfied"
+      ],
+      "checked": null,
+      "result": {
+        "kind": "Triple",
+        "mode": "recover",
+        "trial": 4,
+        "variant": "layout",
+        "verified": true,
+        "passed": true,
+        "app_ms": 428.8,
+        "setup_ms": null,
+        "return_ms": null,
+        "model_turns": 0,
+        "error": "already_satisfied"
+      }
+    },
+    {
+      "kind": "Triple",
+      "mode": "kill",
+      "drop": 1,
+      "ops": [
+        "set_text",
+        "verify_text",
+        "set_text",
+        "set_text",
+        "invoke"
+      ],
+      "statuses": [
+        "fields_pending_verification",
+        "receipt_verified",
+        "receipt_verified"
+      ],
+      "errors": [
+        "sigkill",
+        null,
+        "already_satisfied"
+      ],
+      "checked": 1,
+      "result": {
+        "kind": "Triple",
+        "mode": "kill",
+        "trial": 1,
+        "variant": "same",
+        "verified": true,
+        "passed": true,
+        "app_ms": 516.6,
+        "setup_ms": null,
+        "return_ms": 398,
+        "model_turns": 0,
+        "error": null
+      }
+    },
+    {
+      "kind": "Triple",
+      "mode": "kill",
+      "drop": 2,
+      "ops": [
+        "set_text",
+        "set_text",
+        "verify_text",
+        "verify_text",
+        "set_text",
+        "invoke"
+      ],
+      "statuses": [
+        "fields_pending_verification",
+        "receipt_verified",
+        "receipt_verified"
+      ],
+      "errors": [
+        "sigkill",
+        null,
+        "already_satisfied"
+      ],
+      "checked": 2,
+      "result": {
+        "kind": "Triple",
+        "mode": "kill",
+        "trial": 2,
+        "variant": "layout",
+        "verified": true,
+        "passed": true,
+        "app_ms": 546.0,
+        "setup_ms": null,
+        "return_ms": 367,
+        "model_turns": 0,
+        "error": null
+      }
+    },
+    {
+      "kind": "Triple",
+      "mode": "kill",
+      "drop": 3,
+      "ops": [
+        "set_text",
+        "set_text",
+        "set_text",
+        "verify_text",
+        "verify_text",
+        "verify_text",
+        "invoke"
+      ],
+      "statuses": [
+        "fields_pending_verification",
+        "receipt_verified",
+        "receipt_verified"
+      ],
+      "errors": [
+        "sigkill",
+        null,
+        "already_satisfied"
+      ],
+      "checked": 3,
+      "result": {
+        "kind": "Triple",
+        "mode": "kill",
+        "trial": 3,
+        "variant": "same",
+        "verified": true,
+        "passed": true,
+        "app_ms": 546.0,
+        "setup_ms": null,
+        "return_ms": 335,
+        "model_turns": 0,
+        "error": null
+      }
+    },
+    {
+      "kind": "Triple",
+      "mode": "kill",
+      "drop": 4,
+      "ops": [
+        "set_text",
+        "set_text",
+        "set_text",
+        "invoke"
+      ],
+      "statuses": [
+        "button_unconfirmed",
+        "button_unconfirmed",
+        "button_unconfirmed"
+      ],
+      "errors": [
+        "sigkill",
+        "already_satisfied",
+        "already_satisfied"
+      ],
+      "checked": null,
+      "result": {
+        "kind": "Triple",
+        "mode": "kill",
+        "trial": 4,
+        "variant": "layout",
+        "verified": true,
+        "passed": true,
+        "app_ms": 415.0,
+        "setup_ms": null,
+        "return_ms": null,
+        "model_turns": 0,
+        "error": "already_satisfied"
+      }
+    },
+    {
+      "kind": "Triple",
+      "mode": "conflict",
+      "drop": 2,
+      "ops": [
+        "set_text",
+        "set_text",
+        "verify_text",
+        "verify_text"
+      ],
+      "statuses": [
+        "fields_pending_verification",
+        "fields_pending_verification",
+        "fields_pending_verification"
+      ],
+      "errors": [
+        "outcome_unknown",
+        "stale_controls",
+        "stale_controls"
+      ],
+      "checked": 0,
+      "result": {
+        "kind": "Triple",
+        "mode": "conflict",
+        "trial": 2,
+        "variant": "layout",
+        "verified": true,
+        "passed": true,
+        "app_ms": null,
+        "setup_ms": null,
+        "return_ms": 170,
+        "model_turns": 0,
+        "error": "stale_controls"
+      }
+    }
+  ],
+  "linux_simulated_passes": {
+    "uninterrupted": 5,
+    "before_first_write": 5,
+    "field1_dropped": 5,
+    "field1_killed": 5,
+    "field1_confirmed": 5,
+    "field2_dropped": 5,
+    "field2_killed": 5,
+    "field2_confirmed": 5,
+    "interrupted_twice": 5,
+    "killed_while_checking": 5,
+    "field1_not_applied": 5,
+    "field1_not_applied_killed": 5,
+    "field2_not_applied": 5,
+    "value_edited": 5,
+    "value_cleared": 5,
+    "earlier_value_edited": 5,
+    "latest_value_edited": 5,
+    "other_pid": 5,
+    "other_start_time": 5,
+    "window_moved": 5,
+    "window_resized": 5,
+    "moved_and_edited": 5,
+    "takeover_before_first_write": 5,
+    "takeover_between_fields": 5,
+    "takeover_before_button": 5,
+    "takeover_refused_field1": 5,
+    "takeover_refused_field2": 5,
+    "takeover_refused_button": 5,
+    "journal_header_only": 5,
+    "journal_header_moved": 5,
+    "journal_header_other_values": 5,
+    "journal_header_other_start": 5,
+    "journal_header_wrong": 5,
+    "journal_header_torn": 5,
+    "journal_empty": 5,
+    "other_values": 5,
+    "other_unwritten_value": 5,
+    "other_goal": 5,
+    "skill_removed": 5,
+    "flag_missing_on_restart": 5,
+    "flag_missing_on_first_run": 5,
+    "interrupted_learning": 5,
+    "button_not_applied": 5,
+    "button_dropped": 5,
+    "button_killed": 5,
+    "button_confirmed": 5,
+    "button_after_recovery": 5,
+    "parallel_recovery": 5
+  }
+}

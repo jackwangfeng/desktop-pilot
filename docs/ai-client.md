@@ -29,6 +29,65 @@ pilot-cli --local 12345 session
 - `wait_for` 等待目标控件，`wait_event` 在本机轮询窗口和控件变化，`wait_change` 比较图像。控件观察仍会核对像素。遇到 `unstable_window`、`stale_image` 或 `expired_frame` 时先重新观察并检查实际结果。
 - `handoff` 释放本次执行器，`quit` 或关闭输入即可退出。新建进程需要重新指定目标。这是本机 CLI 的操作范围，不能用来隔离拥有系统命令执行权限的程序。
 
+## macOS 本机 Chrome 表单
+
+使用已获辅助功能和录屏权限的终端。先用 `pilot-cli --local list_windows` 核对 Chrome 窗口的标题、应用和 XID。网页模式直接读取前台窗口的网页辅助功能树，不采集像素，宽度超过 1600 的窗口也可使用。普通窗口接口的 `fits` 不适用于该模式。
+
+```sh
+pilot-cli --local web 12345 session
+pilot-cli --local web 12345 --write session
+```
+
+首条命令为只读。下面的写入示例需要第二条命令，按行交互，每次都用刚返回的 frame 和控件 ID。
+
+```jsonl
+{"op":"observe"}
+{"op":"set_text","frame":"最新帧","id":"空白多行文本框","value":"架构设计\n核心开发"}
+{"op":"observe"}
+{"op":"insert_text","frame":"最新帧","id":"空白富文本编辑器","value":"中文输入示例"}
+{"op":"observe"}
+{"op":"invoke","frame":"最新帧","id":"已授权的按钮"}
+{"op":"observe"}
+{"op":"handoff"}
+```
+
+- 仅绑定 Google Chrome 的一个窗口、主文档和地址，不进入嵌套网页，不返回密码框或编辑框内的值。网页其他位置的可见文字仍可能含个人信息。最多遍历 4096 个节点、64 层。rect 为屏幕逻辑坐标。
+- `set_text` 和 `insert_text` 只写空白编辑框，限制 4096 个 UTF-8 字节。`set_text` 使用 AXValue，多行框允许换行。`insert_text` 适合依赖输入事件的单行内容，按字素分块发给 Chrome 进程，逐段检查焦点和内容，不使用剪贴板。输入期间不要切换焦点。并非所有自绘编辑器都会暴露这些操作。
+- 写入前重新检查窗口、网页和目标控件。每帧有效 15 秒，一次尝试即消耗。`verified` 表示字段回读相符，`posted` 表示按钮调用已返回。保存与否要重新观察业务回执。`outcome_unknown` 可能已有部分写入，先检查实际状态，不得自动重发。
+- 在 Mac 上执行 `python3 scripts/test-mac-web.py /Applications/DesktopPilot.app/Contents/MacOS/pilot-cli` 可运行离线测试。测试会打开一个临时 Chrome 标签页，检查输入事件、回执、重复使用旧帧及页面地址变化。
+
+### 从 SSH 启动与替换已有内容
+
+已授权辅助功能和录屏的 DesktopPilot.app 可以从 Mac 登录用户的 SSH 会话启动后台实例。保持目标 Chrome 窗口在已解锁桌面的最前方。若返回 `user_takeover`，请检查是否有弹窗或标签页预览遮挡，并把鼠标移出标签栏。使用应用包内的 CLI，先查 XID。将示例中的 12345 换成实际窗口号。
+
+```sh
+cli=/Applications/DesktopPilot.app/Contents/MacOS/pilot-cli
+"$cli" --app list_windows
+"$cli" --app web 12345 session
+```
+
+交互模式可加 `--write`。批量操作时把下面的 JSON 保存为仅自己可读的 task.json。脚本只接受声明的表单动作，不执行 shell 或 JavaScript。
+
+```json
+{
+  "anchor": "编辑项目经历",
+  "steps": [
+    {"op":"replace_text","name":"项目描述","expected":"旧内容","value":"架构设计与核心开发"},
+    {"op":"invoke","name":"保存"}
+  ],
+  "receipt": "保存成功"
+}
+```
+
+```sh
+"$cli" --app web 12345 --write script < task.json
+```
+
+- 输入为单个 JSON 对象，读到 EOF，最多 128 KiB、1 至 16 步。每步重新观察，要求唯一的同名标签 `anchor` 和唯一支持该操作的同名控件。交互模式下把步骤的 `name` 换成刚观察到的 `frame` 和 `id`。
+- `replace_text` 支持普通文本框和多行框。`replace_input` 适合需要输入事件的单行富文本，先核对选区再分段输入。两者要求非空原文 `expected`（最多 16384 个 UTF-8 字节），逐字节匹配后才写入非空 `value`（最多 4096 字节）。不匹配返回 `stale_controls`。
+- 可省略提交步骤。按钮 `invoke` 只能放在最后，必须给出新的唯一回执标签 `receipt`。若执行前已有回执，返回 `already_satisfied`。提交后最多轮询约 3 秒。检查响应中的 `ok`，`completed` 只统计已确认写入或已投递的步骤。失败时保留前面已执行的修改，遇到超时或断线请先核对页面，避免重复提交。
+- 在上面的离线测试命令末尾追加 `--app` 可验证应用包启动、原文不符、富文本替换和提交回执。
+
 ## 整桌面坐标操作
 
 本机 CLI 可以在同一显示器的整个桌面上跨窗口操作，也能操作没有原生控件的画布。命令在当前登录用户的图形会话中运行。每个会话绑定一台显示器，默认主屏。多屏机器用 `list_displays` 返回的字符串 `key` 选择副屏。两个显示器需要分别打开会话，不支持一次拖动跨屏。

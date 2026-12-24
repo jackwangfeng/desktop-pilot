@@ -22,3 +22,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation","Win32_UI_Windo
 members = ["pilot-agent", "live-core","web-live/wasm","web-live/gateway","windows-agent"]
 default-members = ["pilot-agent", ".", "live-core", "web-live/wasm"]
 resolver = "3"
+
+[dev-dependencies]
+libloading = "0.8"

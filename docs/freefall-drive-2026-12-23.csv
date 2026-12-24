@@ -1,0 +1,9 @@
+﻿task,drive_ok,drive_state_ms,drive_controller_ms,drive_status,dp_prior_ms,ff_brain_prior_ms,drive_commands,drive_state_changes,goal
+calc,0,,2159,done,769,848,"[""click 410 158 left"", ""click 518 228 left"", ""click 410 228 left""]","[[1, false]]",Use the calculator buttons to compute 8 times 7. Leave the result displayed.
+date,0,,8622,done,1089,1491,"[""click 40 402 left"", ""click 88 472 left"", ""type \""14\"""", ""click 98 402 left"", ""type \""2027\"""", ""click 30 474 left""]","[[1, false]]",Set the start date to 14 March 2027 and check Include end date. Leave the end date empty and do not calculate.
+length,0,,2171,done,515,786,"[""click 163 212 left"", ""type \""3200\"""", ""click 163 265 left"", ""click 395 287 left""]","[[2, false], [936, true], [1314, false]]",Convert 3200 meters to kilometers. Leave the result visible.
+map,0,,2132,done,1502,1570,"[""click 342 126 left"", ""click 100 80 left"", ""type \""Lisbon\""""]","[[1, false]]",Dismiss the Welcome to OpenStreetMap panel and enter Lisbon into the map search field. Leave it there without running the search.
+python,1,1610,2765,done,627,930,"[""click 735 31"", ""type \""itertools\""""]","[[1, false], [1610, true]]",Enter itertools into the Quick search box. Leave it there without running the search.
+temp,1,679,2474,done,440,817,"[""click 424 490""]","[[1, false], [679, true]]",Use the preset button for 37 degrees Celsius to display its Fahrenheit equivalent.
+theme,1,671,2124,done,582,811,"[""click 638 29""]","[[1, false], [671, true]]",Switch the website to dark mode using the theme control.
+wiki,1,744,1854,done,446,657,"[""click 512 563 left""]","[[1, false], [744, true]]",Expand the list of languages using Read Wikipedia in your language. Leave it expanded.

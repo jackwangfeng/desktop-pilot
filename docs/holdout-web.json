@@ -1,0 +1,44 @@
+{
+  "package": [
+    "simple",
+    "https://pypi.org/",
+    "Type exactly forest paper into the search box. Do not submit.",
+    "document.querySelector('#search').value==='forest paper'",
+    "#search"
+  ],
+  "encyclopedia": [
+    "simple",
+    "https://www.wikipedia.org/",
+    "Type exactly amber lighthouse into the search box. Do not submit.",
+    "document.querySelector('#searchInput').value==='amber lighthouse'",
+    "#searchInput"
+  ],
+  "weight": [
+    "medium",
+    "https://www.unitconverters.net/weight-and-mass/kg-to-lbs.htm",
+    "Use the From field to convert 36 kilograms to pounds. Leave the live result displayed without submitting.",
+    "+document.querySelector('#ucfrom').value===36 && Math.abs(+document.querySelector('#ucto').value-79.3664143866)<0.01",
+    "#ucfrom,#ucto"
+  ],
+  "temperature": [
+    "medium",
+    "https://www.unitconverters.net/temperature/fahrenheit-to-celsius.htm",
+    "Use the From field to convert 66 degrees Fahrenheit to Celsius. Leave the live result displayed without submitting.",
+    "+document.querySelector('#ucfrom').value===66 && Math.abs(+document.querySelector('#ucto').value-18.88888888888889)<0.01",
+    "#ucfrom,#ucto"
+  ],
+  "measure": [
+    "complex",
+    "https://www.calculator.net/bmi-calculator.html",
+    "Use US units. Set age to 46, select Female, and enter 6 feet 5 inches and 178 pounds. Do not calculate.",
+    "document.querySelector('#csex2').checked && ['cage','cheightfeet','cheightinch','cpound'].map(id=>+document.getElementById(id).value).join(',')==='46,6,5,178'",
+    "#cage,label[for=csex2],#cheightfeet,#cheightinch,#cpound"
+  ],
+  "duration": [
+    "complex",
+    "https://www.calculator.net/loan-calculator.html",
+    "In the first amortized loan form fill the amount 29000, interest 7.5 percent, and term 5 years and 4 months. Do not calculate.",
+    "['cloanamount','cloanterm','cloantermmonth','cinterestrate'].map(id=>+document.getElementById(id).value.replaceAll(',','')).join(',')==='29000,5,4,7.5'",
+    "#cloanamount,#cloanterm,#cloantermmonth,#cinterestrate"
+  ]
+}

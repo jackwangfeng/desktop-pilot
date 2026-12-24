@@ -1,4 +1,7 @@
 //! CLI uses the same Agent as MCP, without a model, GUI or MCP runtime.
+#[cfg(target_os = "macos")]
+#[path = "pilot-cli/app_mac.rs"]
+mod app_mac;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "pilot-cli/desktop.rs"]
 mod desktop;
@@ -8,6 +11,9 @@ mod local;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "pilot-cli/targets.rs"]
 mod targets;
+#[cfg(any(target_os = "macos", test))]
+#[path = "pilot-cli/web_script.rs"]
+mod web_script;
 
 #[cfg(not(target_arch = "wasm32"))]
 use {
@@ -23,9 +29,13 @@ fn main() -> std::io::Result<()> {
     let socket = args.next().unwrap_or_default();
     if socket.is_empty() || socket == "--help" {
         println!(
-            "pilot-cli --local list_displays\npilot-cli --local desktop [--display KEY] [--write] session (observe, move, click, drag, scroll, handoff)\npilot-cli --local list_windows\npilot-cli --local XID [--write] session\npilot-cli --local XID observe [new.png]\npilot-cli SOCKET|--invite-stdin [observe [new.png] | list_windows | session]\npilot-cli --invites-stdin session (invitation array first, then explicit target per command)\nSession reads one JSON object per line. Use list_windows, select_window with xid (capture only), or focus_window (raise selected). Use wait_for with name, optional role, stable_ms and timeout_ms for one enabled control. Use wait_event with frame and timeout_ms (1-4000) for host-side control changes, handoff to revoke the AI invitation. Use wait_change for pixel changes since the last observation. Use locate with base and template to find a unique image crop. Use release to forget the current frame. Use observe before invoke or set_text with frame, id and optional value. Use act_and_wait with action, frame, id and expect (name, optional role, stable_ms, timeout_ms) for single dispatch and outcome verification. Type quit to exit."
+            "pilot-cli --local list_displays\npilot-cli --local desktop [--display KEY] [--write] session (observe, move, click, drag, scroll, handoff)\npilot-cli --local list_windows\npilot-cli --app list_windows (macOS)\npilot-cli --app|--local web XID [--write] session|script (macOS Chrome: observe, set_text, insert_text, replace_text, replace_input, invoke, handoff)\npilot-cli --local XID [--write] session\npilot-cli --local XID observe [new.png]\npilot-cli SOCKET|--invite-stdin [observe [new.png] | list_windows | session]\npilot-cli --invites-stdin session (invitation array first, then explicit target per command)\nSession reads one JSON object per line. Use list_windows, select_window with xid (capture only), or focus_window (raise selected). Use wait_for with name, optional role, stable_ms and timeout_ms for one enabled control. Use wait_event with frame and timeout_ms (1-4000) for host-side control changes, handoff to revoke the AI invitation. Use wait_change for pixel changes since the last observation. Use locate with base and template to find a unique image crop. Use release to forget the current frame. Use observe before invoke or set_text with frame, id and optional value. Use act_and_wait with action, frame, id and expect (name, optional role, stable_ms, timeout_ms) for single dispatch and outcome verification. Type quit to exit."
         );
         return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if socket == "--app" {
+        return app_mac::run(args.as_slice());
     }
     let mut input = io::stdin().lock();
     if socket == "--local"
@@ -35,6 +45,19 @@ fn main() -> std::io::Result<()> {
         )
     {
         return desktop::run(args.as_slice(), input);
+    }
+    #[cfg(target_os = "macos")]
+    if socket == "--local" && args.as_slice().first().map(String::as_str) == Some("web") {
+        return local::web(&args.as_slice()[1..], input);
+    }
+    #[cfg(target_os = "macos")]
+    if socket == "--local"
+        && matches!(
+            args.as_slice().first().map(String::as_str),
+            Some("auto" | "web-only")
+        )
+    {
+        return local::routed(args.as_slice(), input);
     }
     if socket == "--invites-stdin" {
         if args.next().as_deref() != Some("session") || args.next().is_some() {
@@ -150,7 +173,7 @@ fn command(client: &mut Agent, req: Value) -> io::Result<Value> {
             client.act_and_wait(&query)
         }
         Some("release") => client.release(),
-        Some(op @ ("invoke" | "set_text")) => {
+        Some(op @ ("invoke" | "set_text" | "verify_text")) => {
             if let (Some(frame), Some(id)) = (req["frame"].as_str(), req["id"].as_str()) {
                 client.act(frame, id, op, req["value"].as_str())?
             } else {

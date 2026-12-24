@@ -421,8 +421,10 @@ impl LocalWindow {
         if pin["fits"] != true {
             return Err("unsupported_window_size");
         }
+        let mut connection = Connection::new(xid, pin, false, writable);
+        connection.arbitration = window::Arbitration::local()?;
         Ok(Self {
-            connection: Connection::new(xid, pin, false, writable),
+            connection,
             revoke: Revocation::default(),
         })
     }
@@ -431,6 +433,9 @@ impl LocalWindow {
         match self.connection.dispatch(request, &self.revoke) {
             Ok(reply) => reply,
             Err(error) => {
+                if error == "user_takeover" {
+                    self.revoke.stopped.store(true, Ordering::Release);
+                }
                 self.connection.core.reset();
                 json!({"ok":false, "error":error})
             }
@@ -439,6 +444,7 @@ impl LocalWindow {
 }
 
 struct Connection {
+    arbitration: Option<window::Arbitration>,
     capture: screen::Stream,
     display: Option<SharedDisplay>,
     generation: u64,
@@ -470,6 +476,7 @@ impl Drop for Connection {
 impl Connection {
     fn new(xid: u32, pin: Value, desktop: bool, writable: bool) -> Self {
         Self {
+            arbitration: None,
             capture: screen::Stream::default(),
             display: None,
             generation: 0,
@@ -657,6 +664,14 @@ impl Connection {
         if let Some(display) = self.display.clone() {
             return self.screen_frame(display, &req, revoke);
         }
+        if let Some(a) = &self.arbitration {
+            if !matches!(req["op"].as_str(), Some("live" | "invoke" | "set_text")) {
+                return Err("outside_scope");
+            }
+            if self.writable {
+                a.check(self.xid)?;
+            }
+        }
         let live = match req["op"].as_str() {
             Some("list_windows") => return self.list(),
             Some("select_window") => return self.select(&req),
@@ -680,47 +695,75 @@ impl Connection {
         }
         let before = self.snapshot(live)?;
         revoke.check()?;
-        let (width, height, mut rgb) = window::capture(self.xid)?;
-        if !live {
-            // Frequent WM_PRINT calls can repeatedly sample the same caret
-            // phase. Wait a blink interval before requesting another image.
-            // Only an exact pixel match may pass Session::process below.
-            let deadline = Instant::now() + Duration::from_millis(1700);
-            // SAFETY: this only reads the user session's blink interval.
-            let blink = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() };
-            let interval = Duration::from_millis(match blink {
-                100..=750 => u64::from(blink),
-                _ => 535,
-            });
-            while self.core.wait_for_caret(&req, &before, &rgb)
-                && std::time::Instant::now() < deadline
-            {
-                let next = (Instant::now() + interval).min(deadline);
-                while let Some(left) = next.checked_duration_since(Instant::now()) {
-                    revoke.check()?;
-                    thread::sleep(left.min(Duration::from_millis(30)));
+        // Only explicitly opted-in local background sessions can issue
+        // control-only leases. Retain full pixel checks for all other paths.
+        let reply = if matches!(self.arbitration, Some(window::Arbitration::Background)) {
+            let command = if live {
+                if req["controls_only"] != true {
+                    return Err("outside_scope");
                 }
-                revoke.check()?;
-                let (w, h, pixels) = window::capture(self.xid)?;
-                if (w, h) != (width, height) {
-                    return Err("unstable_window");
-                }
-                self.reads += 1;
-                rgb = pixels;
+                json!({"op":"observe"})
+            } else {
+                req.clone()
+            };
+            // A write already compares the full fresh snapshot with its
+            // observation in Session, then Tree::act revalidates live ancestry.
+            if live && self.snapshot(false)? != before {
+                return Err("unstable_window");
             }
-        }
-        revoke.check()?;
-        let after = self.snapshot(live)?;
-        self.reads += 1;
-        let input = json!({"request":req,"state":before,"after":after,"width":width,"height":height,"reads":self.reads,"damage":false});
-        let reply = self.core.process(&input, &rgb, &mut |_, _| None)?;
+            revoke.check()?;
+            let mut reply = self.core.process(
+                &json!({"request":command,"state":before}),
+                &[],
+                &mut |_, _| None,
+            )?;
+            if live {
+                reply["controls_only"] = json!(true);
+            }
+            reply
+        } else {
+            let (width, height, mut rgb) = window::capture(self.xid)?;
+            if !live {
+                // Frequent WM_PRINT calls can repeatedly sample the same caret
+                // phase. Wait a blink interval before requesting another image.
+                // Only an exact pixel match may pass Session::process below.
+                let deadline = Instant::now() + Duration::from_millis(1700);
+                // SAFETY: this only reads the user session's blink interval.
+                let blink = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() };
+                let interval = Duration::from_millis(match blink {
+                    100..=750 => u64::from(blink),
+                    _ => 535,
+                });
+                while self.core.wait_for_caret(&req, &before, &rgb)
+                    && std::time::Instant::now() < deadline
+                {
+                    let next = (Instant::now() + interval).min(deadline);
+                    while let Some(left) = next.checked_duration_since(Instant::now()) {
+                        revoke.check()?;
+                        thread::sleep(left.min(Duration::from_millis(30)));
+                    }
+                    revoke.check()?;
+                    let (w, h, pixels) = window::capture(self.xid)?;
+                    if (w, h) != (width, height) {
+                        return Err("unstable_window");
+                    }
+                    self.reads += 1;
+                    rgb = pixels;
+                }
+            }
+            revoke.check()?;
+            let after = self.snapshot(live)?;
+            self.reads += 1;
+            let input = json!({"request":req,"state":&before,"after":after,"width":width,"height":height,"reads":self.reads,"damage":false});
+            self.core.process(&input, &rgb, &mut |_, _| None)?
+        };
         if live {
             return Ok(reply);
         }
         if reply["ok"] != true || reply["execute"] != true {
             return Err("invalid_action");
         }
-        if self.info()? != after["window"] {
+        if self.info()? != before["window"] {
             return Err("unstable_window");
         }
         revoke.check()?;
@@ -728,6 +771,14 @@ impl Connection {
             reply["id"].as_str().ok_or("invalid_action")?,
             reply["op"].as_str().ok_or("invalid_action")?,
             reply["value"].as_str(),
+            matches!(self.arbitration, Some(window::Arbitration::Background)),
+            || {
+                revoke.check()?;
+                if let Some(a) = &self.arbitration {
+                    a.check(self.xid)?;
+                }
+                Ok(())
+            },
         )?;
         Ok(json!({"ok":true}))
     }

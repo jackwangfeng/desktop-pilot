@@ -575,7 +575,10 @@ impl Agent {
         if self.token.take().as_deref() != Some(frame) {
             return Ok(json!({"ok":false,"error":"expired_frame"}));
         }
-        if !matches!((op, value), ("invoke", None) | ("set_text", Some(_)))
+        // Never downgrade a verification into a write on a legacy host.
+        let verify = self.local.is_some() && op == "verify_text" && value.is_some();
+        let permission = if verify { "set_text" } else { op };
+        if !(verify || matches!((op, value), ("invoke", None) | ("set_text", Some(_))))
             || control_id.is_empty()
             || !self.decoder.controls.as_array().is_some_and(|rows| {
                 rows.iter().any(|c| {
@@ -583,7 +586,7 @@ impl Agent {
                         && c["enabled"] == true
                         && c["actions"]
                             .as_array()
-                            .is_some_and(|ops| ops.iter().any(|v| v == op))
+                            .is_some_and(|ops| ops.iter().any(|v| v == permission))
                 })
             })
         {

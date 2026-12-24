@@ -465,6 +465,27 @@ private final class LatestSurface: NSObject, SCStreamOutput, SCStreamDelegate, @
     do {
       guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { throw PilotError.read_only }
       try verify()
+      if event["kind"] as? String == "pasteText" {
+        guard event.count == 2, let text = event["text"] as? String, validClipText(text),
+          let state = CGSessionCopyCurrentDictionary() as? [String: Any],
+          state["CGSSessionScreenIsLocked"] as? Bool != true,
+          state[kCGSessionOnConsoleKey as String] as? Bool == true else { throw PilotError.read_only }
+        releaseInput()
+        // Do not echo a local paste back through clipboard following.
+        let board = NSPasteboard.general
+        let item = NSPasteboardItem()
+        guard item.setString(text, forType: .string),
+          item.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
+        else { throw PilotError.invalid_action }
+        board.clearContents()
+        guard board.writeObjects([item]), board.string(forType: .string) == text else {
+          throw PilotError.invalid_action
+        }
+        try Self.dispatch(["kind":"shortcut","key":"v"], box:display.bounds, width:width, height:height) {
+          $0.post(tap: .cghidEventTap)
+        }
+        return
+      }
       if event["kind"] as? String == "switchIme" {
         releaseInput()
         try switchIme()

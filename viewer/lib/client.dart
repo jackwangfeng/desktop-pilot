@@ -23,7 +23,7 @@ class PilotFrame {
   final String title, kind;
   final int controls, bytes;
   final double ms;
-  final bool control, desktop, instant, ime, audio;
+  final bool control, desktop, instant, ime, pasteText, audio;
   final MouseCursor? pointer;
   final bool? inputOk;
   final DisplayModes? displayModes;
@@ -41,6 +41,7 @@ class PilotFrame {
       control == other.control &&
       instant == other.instant &&
       ime == other.ime &&
+      pasteText == other.pasteText &&
       pointer == other.pointer &&
       clipboard == other.clipboard &&
       copyOut == other.copyOut &&
@@ -74,6 +75,7 @@ class PilotFrame {
     this.desktop = false,
     this.instant = false,
     this.ime = false,
+    this.pasteText = false,
     this.pointer,
     this.inputOk,
   });
@@ -160,6 +162,7 @@ class PilotClient {
         desktop: raw.desktop,
         instant: raw.instant,
         ime: raw.ime,
+        pasteText: raw.pasteText,
         pointer: raw.pointer,
         inputOk: raw.inputOk,
       );

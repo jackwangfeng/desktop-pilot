@@ -1,0 +1,17 @@
+task,engine,verified,stable_correct_ms,controller_ms,status,exception,different_pixels_pct,same_controls,goal,url
+epoch,dp,1,761,2324,done,0,16.18945,0,Replace the Unix timestamp input with 1700000123 and leave it there without converting.,https://www.epochconverter.com/
+epoch,ff,1,1054,1420,done,0,16.18945,0,Replace the Unix timestamp input with 1700000123 and leave it there without converting.,https://www.epochconverter.com/
+giga,dp,1,1572,2179,done,0,0.0,1,Choose percent difference between X and Y and enter 42 for X and 65 for Y. Stop before calculating.,https://www.gigacalculator.com/calculators/percentage-calculator.php
+giga,ff,0,,860,stopped,0,0.0,1,Choose percent difference between X and Y and enter 42 for X and 65 for Y. Stop before calculating.,https://www.gigacalculator.com/calculators/percentage-calculator.php
+words,dp,0,,2488,no_progress,0,12.48093,0,Enter exactly Pine river valley in the writing area. Leave the counter showing three words.,https://wordcounter.net/
+words,ff,0,,1774,stopped,0,12.48093,0,Enter exactly Pine river valley in the writing area. Leave the counter showing three words.,https://wordcounter.net/
+todo,dp,1,413,954,done,0,0.0,1,Create a single todo named Water plants by typing it and pressing Enter. Leave it active.,https://todomvc.com/examples/react/dist/
+todo,ff,0,,761,stopped,0,0.0,1,Create a single todo named Water plants by typing it and pressing Enter. Leave it active.,https://todomvc.com/examples/react/dist/
+search,dp,1,1042,1527,done,0,31.70433,0,Enter alpine lakes in the web search field without running the search.,https://www.bing.com/
+search,ff,1,797,1751,done,0,31.70433,0,Enter alpine lakes in the web search field without running the search.,https://www.bing.com/
+iana,dp,1,1130,1130,done,0,0.0,1,Filter the root zone database by typing museum in Search Term. Leave the .museum row visible.,https://www.iana.org/domains/root/db
+iana,ff,1,1259,2510,stopped,0,0.0,1,Filter the root zone database by typing museum in Search Term. Leave the .museum row visible.,https://www.iana.org/domains/root/db
+percent,dp,1,704,1217,done,0,0.0,1,Use the first calculator to calculate 15 percent of 240. Leave the result displayed.,https://percentagecalculator.net/
+percent,ff,1,993,1217,done,0,0.0,1,Use the first calculator to calculate 15 percent of 240. Leave the result displayed.,https://percentagecalculator.net/
+time,dp,1,1281,1994,done,0,12.8301,1,"Set up 5 hours 24 minutes minus 2 hours 13 minutes, both seconds zero. Do not calculate.",https://www.timecalculator.net/
+time,ff,1,1317,1589,done,0,12.8301,1,"Set up 5 hours 24 minutes minus 2 hours 13 minutes, both seconds zero. Do not calculate.",https://www.timecalculator.net/

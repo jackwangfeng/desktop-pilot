@@ -29,11 +29,11 @@ macos)
     cargo build --locked -p pilot-web -p pilot-agent --bins --release
     cargo build --locked -p pilot-core --lib --release
     swiftc -swift-version 5 -target "$(uname -m)-apple-macosx14.2" -O -D EMBEDDED -emit-library -Xlinker -u -Xlinker _dp_file -Xlinker -u -Xlinker _dp_settings -Xlinker -u -Xlinker _dp_update \
-      -import-objc-header live-core/include/pilot.h macos/{AXTarget,DesktopTarget,Core,Delta,Demo,HardwareVideo,Host,Local,Session,Socket,ViewerCredentials,Windows}.swift target/release/libpilot_core.a \
+      -import-objc-header live-core/include/pilot.h macos/{AXTarget,ChatWindows,DesktopTarget,Core,Delta,Demo,HardwareVideo,Host,Local,Session,Socket,ViewerCredentials,Windows}.swift target/release/libpilot_core.a \
       -o target/release/libpilot_host.dylib
     (cd viewer && flutter build macos --no-pub --release)
     app="viewer/build/macos/Build/Products/Release/DesktopPilot.app"
-    cp target/release/{pilot-cli,pilot-mcp,pilot-agent} "$app/Contents/MacOS/"
+    cp target/release/{pilot-cli,pilot-mcp,pilot-agent,pilot-resident} "$app/Contents/MacOS/"
     # Keep a consistent signing identity across upgrades for macOS privacy permissions.
     identity=${PILOT_MAC_SIGN_IDENTITY:--}
     if [[ "$identity" == - ]]; then
@@ -43,7 +43,7 @@ macos)
             codesign -f -s "$identity" "$framework"
         done
     fi
-    for tool in pilot-cli pilot-mcp pilot-agent; do codesign -f -s "$identity" "$app/Contents/MacOS/$tool"; done
+    for tool in pilot-cli pilot-mcp pilot-agent pilot-resident; do codesign -f -s "$identity" "$app/Contents/MacOS/$tool"; done
     cp target/release/libpilot_host.dylib "$app/Contents/Frameworks/"
     codesign -f -s "$identity" "$app/Contents/Frameworks/libpilot_host.dylib"
     cp target/release/libpilot_web.dylib "$app/Contents/Frameworks/"

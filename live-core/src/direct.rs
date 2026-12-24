@@ -202,6 +202,9 @@ pub(crate) fn sanitize(reply: &Value) -> io::Result<Value> {
         if msg["desktop"] == true && cursor_valid(&reply["cursor"]) {
             msg["cursor"] = reply["cursor"].clone();
         }
+        if msg["desktop"] == true && reply["pasteText"] == true {
+            msg["pasteText"] = Value::Bool(true);
+        }
         if msg["desktop"] == true && reply["ime"] == true {
             msg["ime"] = Value::Bool(true);
         }
@@ -224,6 +227,7 @@ struct Grant {
     copy_out: bool,
     desktop: bool,
     instant: bool,
+    paste_text: bool,
     ime: bool,
     seq: u64,
     size: [u64; 2],
@@ -249,6 +253,7 @@ impl Grant {
             copy_out: msg["desktop"] == true && msg["copyOut"] == true,
             clipboard: msg["desktop"] == true && msg["clipboard"] == true,
             desktop: msg["desktop"] == true,
+            paste_text: msg["pasteText"] == true,
             ime: msg["ime"] == true,
             instant: msg["instant"] == true,
             seq,
@@ -284,6 +289,8 @@ impl Grant {
                     && map.len() == 2
                     && event["text"].as_str().is_some_and(clipboard::safe)
             }
+            Some("pasteText") => self.desktop && self.paste_text && map.len() == 2
+                && event["text"].as_str().is_some_and(clipboard::safe),
             Some("switchIme") => self.desktop && self.ime && map.len() == 1,
             Some("physical") => {
                 self.desktop
@@ -729,7 +736,7 @@ impl Hub {
                 Ok(mut value) => {
                     if !self.viewers.lock().unwrap().controls(&peer) {
                         for k in [
-                            "control", "instant", "ime", "cursor", "inputOk", "copied", "copyOut",
+                            "control", "instant", "ime", "pasteText", "cursor", "inputOk", "copied", "copyOut",
                         ] {
                             value.as_object_mut().unwrap().remove(k);
                         }
@@ -2123,6 +2130,7 @@ mod tests {
             copy_out: false,
             desktop: false,
             instant: false,
+            paste_text: false,
             ime: false,
             seq: 5,
             size: [620, 440],
@@ -2312,6 +2320,22 @@ mod tests {
             json!({"x":7}),
         ] {
             assert!(!cursor_valid(&invalid));
+        }
+    }
+
+    #[test]
+    fn paste_requires_explicit_capability_and_safe_text() {
+        let mut msg = json!({"control":true,"desktop":true,"pasteText":true,"video":{"seq":1,"size":[600,400]}});
+        let event = json!({"kind":"pasteText","text":"中文\n🙂"});
+        let grant = Grant::advertised(&msg).unwrap();
+        assert!(grant.accepts(&event));
+        for text in ["", "pilot+tls://private", &"a".repeat(2049)] {
+            assert!(!grant.accepts(&json!({"kind":"pasteText","text":text})));
+        }
+        for key in ["desktop","pasteText","control"] {
+            msg[key]=json!(false);
+            assert!(!Grant::advertised(&msg).is_some_and(|g|g.accepts(&event)));
+            msg[key]=json!(true);
         }
     }
 

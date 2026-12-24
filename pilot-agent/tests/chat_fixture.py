@@ -1,5 +1,6 @@
 """Synthetic GTK chat. No networking. All clicks append a local receipt."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -25,7 +26,10 @@ field.get_accessible().set_name("Draft")
 field.set_text(initial)
 field.set_size_request(-1, 60)
 box.pack_start(field, False, False, 0)
-button = Gtk.Button(label="Send")
+button_type = (
+    Gtk.CheckButton if os.environ.get("PILOT_ALT_BUTTON") == "1" else Gtk.Button
+)
+button = button_type(label="Send")
 box.pack_start(button, False, False, 0)
 
 

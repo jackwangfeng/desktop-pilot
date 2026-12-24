@@ -1,0 +1,4 @@
+run,upload_ms,total_ms,captures,sends,guard_calls,guard_sum_ms,ocr_calls,cache_hits,ocr_sum_ms
+1,2980,4062,25,11,36,2665,24,44,164
+2,2949,4059,25,11,36,2585,24,44,175
+3,2876,3942,25,11,36,2559,24,44,218

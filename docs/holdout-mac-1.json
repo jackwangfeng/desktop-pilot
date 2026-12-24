@@ -1,0 +1,141 @@
+{
+  "allow": {
+    "set_text": [
+      "City",
+      "Item",
+      "Keyword",
+      "Note",
+      "Owner",
+      "Project",
+      "Region",
+      "Route",
+      "Store",
+      "Team",
+      "Title",
+      "Topic"
+    ],
+    "invoke": [
+      "Check",
+      "Complete",
+      "Continue",
+      "Finish",
+      "Inspect",
+      "Lookup",
+      "Prepare",
+      "Preview",
+      "Reset",
+      "Review"
+    ]
+  },
+  "cases": [
+    {
+      "tier": "simple",
+      "fields": [
+        "Note",
+        "Keyword"
+      ],
+      "actions": [
+        "Lookup"
+      ],
+      "values": {
+        "Keyword": "Willow"
+      },
+      "goal": "In FixtureApp set Keyword to Willow. Leave any other fields blank. Use Lookup and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 0,
+      "first": "dp"
+    },
+    {
+      "tier": "simple",
+      "fields": [
+        "Note",
+        "Topic"
+      ],
+      "actions": [
+        "Preview"
+      ],
+      "values": {
+        "Topic": "Coral"
+      },
+      "goal": "In FixtureApp set Topic to Coral. Leave any other fields blank. Use Preview and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 1,
+      "first": "ff"
+    },
+    {
+      "tier": "medium",
+      "fields": [
+        "Owner",
+        "Note",
+        "Project"
+      ],
+      "actions": [
+        "Prepare"
+      ],
+      "values": {
+        "Owner": "Coral",
+        "Project": "Juniper"
+      },
+      "goal": "In FixtureApp set Owner to Coral and Project to Juniper. Leave any other fields blank. Use Prepare and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 0,
+      "first": "dp"
+    },
+    {
+      "tier": "medium",
+      "fields": [
+        "Route",
+        "City",
+        "Note"
+      ],
+      "actions": [
+        "Check"
+      ],
+      "values": {
+        "City": "Vega",
+        "Route": "Mercury"
+      },
+      "goal": "In FixtureApp set Route to Mercury and City to Vega. Leave any other fields blank. Use Check and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 1,
+      "first": "ff"
+    },
+    {
+      "tier": "complex",
+      "fields": [
+        "Region",
+        "Item",
+        "Store"
+      ],
+      "actions": [
+        "Inspect",
+        "Continue",
+        "Finish"
+      ],
+      "values": {
+        "Item": "Sparrowhawk",
+        "Store": "Indigo",
+        "Region": "Vega"
+      },
+      "goal": "In FixtureApp set Item to Sparrowhawk and Region to Vega and Store to Indigo. Leave any other fields blank. Use Inspect and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 0,
+      "first": "dp"
+    },
+    {
+      "tier": "complex",
+      "fields": [
+        "Title",
+        "Team",
+        "Note"
+      ],
+      "actions": [
+        "Review",
+        "Preview",
+        "Complete"
+      ],
+      "values": {
+        "Title": "Vega",
+        "Team": "Cedar"
+      },
+      "goal": "In FixtureApp set Title to Vega and Team to Cedar. Leave any other fields blank. Use Review and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 1,
+      "first": "ff"
+    }
+  ]
+}

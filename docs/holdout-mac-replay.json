@@ -1,0 +1,142 @@
+{
+  "allow": {
+    "set_text": [
+      "Series",
+      "Port",
+      "Note",
+      "Editor",
+      "Edition",
+      "Destination",
+      "Color",
+      "Category",
+      "Carrier",
+      "Artist",
+      "Alias",
+      "Album"
+    ],
+    "invoke": [
+      "Verify",
+      "Review",
+      "Reset",
+      "Preview",
+      "Prepare",
+      "Next",
+      "Inspect",
+      "Finish",
+      "Find",
+      "Complete",
+      "Check"
+    ]
+  },
+  "cases": [
+    {
+      "tier": "simple",
+      "fields": [
+        "Alias",
+        "Note"
+      ],
+      "actions": [
+        "Verify"
+      ],
+      "values": {
+        "Alias": "Peach"
+      },
+      "goal": "In FixtureApp set Alias to Peach. Leave any other fields blank. Use Verify and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 1,
+      "first": "ff"
+    },
+    {
+      "tier": "simple",
+      "fields": [
+        "Note",
+        "Destination"
+      ],
+      "actions": [
+        "Find"
+      ],
+      "values": {
+        "Destination": "Peach"
+      },
+      "goal": "In FixtureApp set Destination to Peach. Leave any other fields blank. Use Find and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 0,
+      "first": "dp"
+    },
+    {
+      "tier": "medium",
+      "fields": [
+        "Port",
+        "Note",
+        "Carrier"
+      ],
+      "actions": [
+        "Inspect"
+      ],
+      "values": {
+        "Carrier": "Peach",
+        "Port": "Pecan"
+      },
+      "goal": "In FixtureApp set Port to Pecan and Carrier to Peach. Leave any other fields blank. Use Inspect and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 1,
+      "first": "ff"
+    },
+    {
+      "tier": "medium",
+      "fields": [
+        "Note",
+        "Album",
+        "Artist"
+      ],
+      "actions": [
+        "Preview"
+      ],
+      "values": {
+        "Artist": "Peach",
+        "Album": "Pecan"
+      },
+      "goal": "In FixtureApp set Album to Pecan and Artist to Peach. Leave any other fields blank. Use Preview and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 0,
+      "first": "dp"
+    },
+    {
+      "tier": "complex",
+      "fields": [
+        "Edition",
+        "Series",
+        "Editor"
+      ],
+      "actions": [
+        "Prepare",
+        "Review",
+        "Complete"
+      ],
+      "values": {
+        "Editor": "Peach",
+        "Series": "Pecan",
+        "Edition": "Panda"
+      },
+      "goal": "In FixtureApp set Editor to Peach and Series to Pecan and Edition to Panda. Leave any other fields blank. Use Prepare and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 1,
+      "first": "ff"
+    },
+    {
+      "tier": "complex",
+      "fields": [
+        "Color",
+        "Note",
+        "Category"
+      ],
+      "actions": [
+        "Check",
+        "Next",
+        "Finish"
+      ],
+      "values": {
+        "Category": "Peach",
+        "Color": "Pecan"
+      },
+      "goal": "In FixtureApp set Color to Pecan and Category to Peach. Leave any other fields blank. Use Check and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 0,
+      "first": "dp"
+    }
+  ]
+}

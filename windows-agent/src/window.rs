@@ -259,3 +259,51 @@ mod tests {
         assert!(capture(0).is_err());
     }
 }
+
+/// Local UIA only. Do not capture key values or move focus. Pin the interactive
+/// application's process in background mode and the exact HWND in front.
+pub(crate) enum Arbitration {
+    Background,
+    Foreground(u32),
+}
+impl Arbitration {
+    fn tick() -> Result<u32, &'static str> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        let mut input = LASTINPUTINFO {
+            cbSize: size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: initialized size and live output storage; no key data.
+        if unsafe { GetLastInputInfo(&mut input) }.as_bool() {
+            Ok(input.dwTime)
+        } else {
+            Err("input_unavailable")
+        }
+    }
+    pub(crate) fn local() -> Result<Option<Self>, &'static str> {
+        match std::env::var("PILOT_UIA_MODE").as_deref() {
+            Ok("foreground") => Ok(Some(Self::Foreground(Self::tick()?))),
+            Ok("background") => Ok(Some(Self::Background)),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            _ => Err("invalid_action"),
+        }
+    }
+    pub(crate) fn check(&self, xid: u32) -> Result<(), &'static str> {
+        // SAFETY: USER validates the handles. Only same-session PID and input time are read.
+        unsafe {
+            let front = GetForegroundWindow();
+            let mut current = 0;
+            let mut target = 0;
+            if GetWindowThreadProcessId(front, Some(&mut current)) == 0
+                || GetWindowThreadProcessId(hwnd(xid), Some(&mut target)) == 0
+            {
+                return Err("window_changed");
+            }
+            match self {
+                Self::Background if target != current => Ok(()),
+                Self::Foreground(tick) if front == hwnd(xid) && *tick == Self::tick()? => Ok(()),
+                _ => Err("user_takeover"),
+            }
+        }
+    }
+}

@@ -41,7 +41,7 @@ class _Feed extends PilotClient {
   String? copied;
   @override
   set followCopies(bool value) => following = value;
-  bool audio = false, clipboard = false;
+  bool audio = false, clipboard = false, pasteText = false;
   int starts = 0, stops = 0;
   @override
   bool startAudio() {
@@ -86,6 +86,7 @@ class _Feed extends PilotClient {
       copied: text,
       audio: audio,
       clipboard: clipboard,
+      pasteText: pasteText,
       clipText: input.firstOrNull?['kind'] == 'clipRead' ? 'remote' : null,
       control: control,
       desktop: desktop,
@@ -431,6 +432,64 @@ void main() {
     }),
   );
 
+  test('delayed local paste respects order and disarm', () async {
+    final result = Completer<String?>();
+    final q = RemoteInput(readPaste: () => result.future)
+      ..desktop = true
+      ..enabled = true
+      ..pasteText = true;
+    q.shortcut('v');
+    q.shortcut('a');
+    expect(q.drain(), isEmpty);
+    result.complete('中文🙂');
+    await result.future;
+    expect(q.drain(), [
+      {'kind': 'pasteText', 'text': '中文🙂'},
+    ]);
+    expect(q.drain().single['key'], 'a');
+    q.shortcut('v');
+    q.disarm();
+    await Future<void>.delayed(Duration.zero);
+    expect(q.drain(), isEmpty);
+  });
+  testWidgets('Ctrl V sends local text once only on explicit support', (
+    tester,
+  ) async {
+    final feed = _Feed()
+      ..desktop = true
+      ..pasteText = true
+      ..ack = true;
+    var reads = 0;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (method) async {
+      if (method.method == 'Clipboard.getData') {
+        reads++;
+        return {'text': '测试\n🙂'};
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: PilotViewer(createClient: () => feed)),
+    );
+    await tester.pump(const Duration(milliseconds: 70));
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump(const Duration(milliseconds: 70));
+    }
+
+    await press(LogicalKeyboardKey.keyV);
+    expect(feed.events.single, {'kind': 'pasteText', 'text': '测试\n🙂'});
+    await press(LogicalKeyboardKey.keyC);
+    await press(LogicalKeyboardKey.keyV);
+    expect(feed.events.last, {'kind': 'shortcut', 'key': 'v'});
+    expect(reads, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   test('clipboard safety limits and invitation protection', () {
     expect(validClipText('😃' * 512), isTrue);
     for (final text in [

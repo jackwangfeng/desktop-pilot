@@ -58,7 +58,7 @@ export WINEPREFIX="$root/target/pilot-build-wine" WINEDEBUG=-all
 test -s "$tmp/bundle/data/app.so"
 cp "$icu" "$tmp/bundle/data/icudtl.dat"
 cp web-live/wasm/licenses/OpenH264.txt "$tmp/bundle/"
-cp "$rust"/{pilot_windows.dll,pilot_web.dll,pilot-cli.exe,pilot-mcp.exe,pilot-agent.exe} "$engine/flutter_windows.dll" "$tmp/bundle/"
+cp "$rust"/{pilot_windows.dll,pilot_web.dll,pilot-cli.exe,pilot-mcp.exe,pilot-agent.exe,pilot-resident.exe} "$engine/flutter_windows.dll" "$tmp/bundle/"
 version=$(sed -n 's/^version: //p' viewer/pubspec.yaml)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]]
 x86_64-w64-mingw32-windres -c 65001 -O coff \

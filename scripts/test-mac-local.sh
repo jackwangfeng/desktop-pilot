@@ -6,6 +6,6 @@ trap 'rm -rf -- "$tmp"' EXIT
 cp scripts/test-mac-local.swift "$tmp/main.swift"
 swiftc -swift-version 5 -target "$(uname -m)-apple-macosx14.2" -D EMBEDDED \
   -import-objc-header live-core/include/pilot.h \
-  macos/{AXTarget,DesktopTarget,Core,Delta,Demo,HardwareVideo,Host,Local,Session,Socket,ViewerCredentials,Windows}.swift \
+  macos/{AXTarget,ChatWindows,DesktopTarget,Core,Delta,Demo,HardwareVideo,Host,Local,Session,Socket,ViewerCredentials,Windows}.swift \
   "$tmp/main.swift" target/release/libpilot_core.a -o "$tmp/test-local"
 "$tmp/test-local"

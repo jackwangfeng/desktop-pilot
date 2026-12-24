@@ -1,0 +1,5 @@
+kind,trial,variant,verified,app_ms,saved,plan_steps,brain_ms,status,turns,commands,outcome,batch
+Pair,0,learn,True,796.1,False,,1930.5,done,1,5,not_saved,1
+Steps,0,learn,False,,False,,2702.9,done,2,6,failed,2
+Form,0,learn,True,827.5,False,,1705.1,done,2,4,not_saved,3
+Single,0,learn,True,589.4,False,,1564.8,done,2,3,not_saved,4

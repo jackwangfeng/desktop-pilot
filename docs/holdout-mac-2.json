@@ -1,0 +1,142 @@
+{
+  "allow": {
+    "set_text": [
+      "Album",
+      "Alias",
+      "Artist",
+      "Carrier",
+      "Category",
+      "Color",
+      "Destination",
+      "Edition",
+      "Editor",
+      "Note",
+      "Port",
+      "Series"
+    ],
+    "invoke": [
+      "Check",
+      "Complete",
+      "Find",
+      "Finish",
+      "Inspect",
+      "Next",
+      "Prepare",
+      "Preview",
+      "Reset",
+      "Review",
+      "Verify"
+    ]
+  },
+  "cases": [
+    {
+      "tier": "simple",
+      "fields": [
+        "Alias",
+        "Note"
+      ],
+      "actions": [
+        "Verify"
+      ],
+      "values": {
+        "Alias": "Juniper"
+      },
+      "goal": "In FixtureApp set Alias to Juniper. Leave any other fields blank. Use Verify and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 0,
+      "first": "ff"
+    },
+    {
+      "tier": "simple",
+      "fields": [
+        "Note",
+        "Destination"
+      ],
+      "actions": [
+        "Find"
+      ],
+      "values": {
+        "Destination": "Cedar"
+      },
+      "goal": "In FixtureApp set Destination to Cedar. Leave any other fields blank. Use Find and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 1,
+      "first": "dp"
+    },
+    {
+      "tier": "medium",
+      "fields": [
+        "Port",
+        "Note",
+        "Carrier"
+      ],
+      "actions": [
+        "Inspect"
+      ],
+      "values": {
+        "Carrier": "Juniper",
+        "Port": "Forest"
+      },
+      "goal": "In FixtureApp set Port to Forest and Carrier to Juniper. Leave any other fields blank. Use Inspect and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 0,
+      "first": "ff"
+    },
+    {
+      "tier": "medium",
+      "fields": [
+        "Note",
+        "Album",
+        "Artist"
+      ],
+      "actions": [
+        "Preview"
+      ],
+      "values": {
+        "Artist": "Juniper",
+        "Album": "Sparrow"
+      },
+      "goal": "In FixtureApp set Album to Sparrow and Artist to Juniper. Leave any other fields blank. Use Preview and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 1,
+      "first": "dp"
+    },
+    {
+      "tier": "complex",
+      "fields": [
+        "Edition",
+        "Series",
+        "Editor"
+      ],
+      "actions": [
+        "Prepare",
+        "Review",
+        "Complete"
+      ],
+      "values": {
+        "Editor": "Forest",
+        "Series": "Summit",
+        "Edition": "Sunset"
+      },
+      "goal": "In FixtureApp set Editor to Forest and Series to Summit and Edition to Sunset. Leave any other fields blank. Use Prepare and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 0,
+      "first": "ff"
+    },
+    {
+      "tier": "complex",
+      "fields": [
+        "Color",
+        "Note",
+        "Category"
+      ],
+      "actions": [
+        "Check",
+        "Next",
+        "Finish"
+      ],
+      "values": {
+        "Category": "Cedar",
+        "Color": "Sparrow"
+      },
+      "goal": "In FixtureApp set Color to Sparrow and Category to Cedar. Leave any other fields blank. Use Check and continue through the visible steps until Completed. Never use Reset.",
+      "shift": 1,
+      "first": "dp"
+    }
+  ]
+}

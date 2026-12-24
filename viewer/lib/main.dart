@@ -158,7 +158,36 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
     _queuedAt = null;
   }
 
-  late final input = RemoteInput(wake: _wake);
+  late final input = RemoteInput(wake: _wake, readPaste: _readPaste);
+
+  Future<String?> _readPaste() async {
+    final epoch = _clipEpoch;
+    bool ready() =>
+        mounted &&
+        epoch == _clipEpoch &&
+        !_inactive &&
+        keys.hasFocus &&
+        link == _Link.live &&
+        input.full &&
+        frame?.control == true &&
+        frame?.pasteText == true;
+    if (!ready()) return null;
+    try {
+      final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+      if (!ready()) return null;
+      if (text == null ||
+          !validClipText(text) ||
+          utf8.encode(jsonEncode(text)).length > 3400) {
+        _notice('仅支持 2048 字节以内的纯文本，不传输邀请链接。');
+        return null;
+      }
+      return text;
+    } catch (_) {
+      if (ready()) _notice('无法读取本机剪贴板，请检查权限。');
+      return null;
+    }
+  }
+
   final keys = FocusNode();
   bool rejected = false;
   bool listening = false;
@@ -657,6 +686,7 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
         input.desktop = fresh.desktop;
         input.instant = fresh.instant;
         input.ime = fresh.ime;
+        input.pasteText = fresh.pasteText;
         if (!fresh.audio) listening = false;
         frame = fresh;
         link = _Link.live;

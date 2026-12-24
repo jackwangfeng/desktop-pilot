@@ -1,0 +1,9 @@
+phase,kind,mode,trial,variant,verified,passed,app_ms,setup_ms,return_ms,error,dp_requests,mini_fast_steps
+model,Single,mini,1,same,True,True,3647.0,116.6,7260.8,,,4
+model,Single,dp,1,same,True,True,1506.4,2.0,1593.2,,1,
+model,Form,dp,2,layout,True,True,922.9,1.4,1031.3,,1,
+model,Form,mini,2,layout,True,True,6086.0,111.0,9819.1,,,6
+model,Triple,mini,1,same,True,True,8751.3,109.2,13007.8,,,8
+model,Triple,dp,1,same,True,True,1168.4,1.5,1297.0,,1,
+model,Wizard,dp,2,layout,True,True,1986.5,1.5,2153.5,,4,
+model,Wizard,mini,2,layout,False,False,,129.0,934.2,error,,1

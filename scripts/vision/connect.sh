@@ -1,7 +1,7 @@
 #!/bin/bash
 # Start the requested observer on the configured BW host and warm it up.
 set -eu
-case "${1:-}" in joy|mini|joyact) ;; *) echo "Usage: $0 joy|mini|joyact" >&2;exit 2;; esac
+case "${1:-}" in joy|mini|joyact|miniact) ;; *) echo "Usage: $0 joy|mini|joyact|miniact" >&2;exit 2;; esac
 ssh -T -oBatchMode=yes bw bash -s -- "$1" <<'REMOTE'
 set -eu
 cd "$HOME/desktop-pilot-live"

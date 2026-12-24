@@ -12,10 +12,11 @@ import websockets
 
 
 @asynccontextmanager
-async def chrome(url):
+async def chrome(url, *, extra_args=()):
     with tempfile.TemporaryDirectory() as profile:
         proc = await asyncio.create_subprocess_exec(
             "google-chrome",
+            *extra_args,
             "--user-data-dir=" + profile,
             "--remote-debugging-port=0",
             "--app=" + url,

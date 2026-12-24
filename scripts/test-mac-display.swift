@@ -31,6 +31,28 @@ MainActor.assumeIsolated {
     $0.flags.contains(.maskCommand) && $0.getIntegerValueField(.keyboardEventKeycode) == 8
   })
   print("PASS: Command+C events and private pasteboard changes")
+  let sample = "DesktopPilot 本地复制\n第二行 👋"
+  let item = NSPasteboardItem()
+  precondition(item.setString(sample, forType: .string))
+  precondition(item.setData(Data(), forType: .init("org.nspasteboard.TransientType")))
+  board.clearContents()
+  precondition(board.writeObjects([item]))
+  let field = NSTextView(frame: NSRect(x:0,y:0,width:500,height:100))
+  precondition(field.readSelection(from: board, type: .string))
+  precondition(field.string == sample)
+  precondition(changes.take(excluding: nil) == nil)
+  events.removeAll()
+  try! DesktopTarget.dispatch(["kind":"shortcut","key":"v"],
+    box: CGRect(x:0,y:0,width:100,height:100),width:100,height:100) { events.append($0) }
+  precondition(events.map(\.type) == [.keyDown,.keyUp] && events.allSatisfy {
+    $0.flags.contains(.maskCommand) && $0.getIntegerValueField(.keyboardEventKeycode) == 9
+  })
+  print("PASS: private clipboard to NSTextView, no echo, Command+V")
+  precondition(ChatWindows.parse(Data("[[123,456,598,476,302]]".utf8)) != nil)
+  for bad in ["[]", "[[1,2]]", "[[1,2,598,476,999]]", "[[1,2,598,476,302],[1,2,598,476,302]]"] {
+    precondition(ChatWindows.parse(Data(bad.utf8)) == nil)
+  }
+  print("PASS: window list validation")
   let host = App()
   host.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
   let layout = DesktopTarget.Display.available()

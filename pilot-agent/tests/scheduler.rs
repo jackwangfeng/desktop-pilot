@@ -89,6 +89,7 @@ impl Executor for Mock {
             });
         }
         Ok(Observation {
+            regions: Default::default(),
             turn,
             controls,
             width: 100,

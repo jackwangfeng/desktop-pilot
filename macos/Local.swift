@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CryptoKit
 
 // Desktop requests never go through the single-window control protocol.
 @MainActor final class LocalDisplay {
@@ -83,10 +84,12 @@ import ApplicationServices
 @MainActor private enum LocalHost {
   static var session: LiveSession?
   static var desktop: LocalDisplay?
+  static var browser: AXTarget.WebSession?
 
   static func request(_ req: Object) -> Object {
     let op = req["op"] as? String
     if op == "close" {
+      browser = nil
       desktop?.target.endCapture()
       desktop = nil
       session?.stop()
@@ -102,11 +105,56 @@ import ApplicationServices
       return ["ok":true,"displays":displays]
     }
     if op != "open_desktop" && desktop == nil && !AXIsProcessTrusted() { return ["ok": false, "error": "accessibility_denied"] }
+    // AX sessions remain local to one validated window and use no image leases.
+    if let session, ProcessInfo.processInfo.environment["PILOT_LOCAL_AX_ONLY"] == "1" {
+      return session.dispatchAX(req)
+    }
+
     guard CGPreflightScreenCaptureAccess() else {
       return ["ok": false, "error": "screen_recording_denied"]
     }
     do {
+      if let browser {
+        guard op == "web" else { throw PilotError.invalid_action }
+        return try browser.command(req["request"] as? Object ?? [:])
+      }
       switch op {
+      case "open_auto":
+        guard session == nil, desktop == nil, let id = req["xid"] as? UInt32,
+          let write = req["write"] as? Bool, LocalDisplay.unlocked(),
+          let target = try DesktopWindows.scope.resolve(id) as? AXTarget,
+          let bundle = target.bundleID, !bundle.isEmpty, let started = target.processStarted,
+          let info = try? target.info(), let pid = info["pid"] as? Int, let title = info["title"] as? String
+        else { throw PilotError.invalid_action }
+        // Resolve once. A failed Chrome session must never fall back to native AX.
+        let web = bundle == "com.google.Chrome"
+        let key: String
+        if web {
+          let page = try AXTarget.WebSession(target, write: write)
+          key = page.url
+          browser = page
+        } else {
+          guard req["web_only"] as? Bool == false,
+            ProcessInfo.processInfo.environment["PILOT_LOCAL_AX_ONLY"] == "1"
+          else { throw PilotError.invalid_action }
+          let browsers = ["com.google.chrome", "com.apple.safari", "org.mozilla.firefox",
+            "com.microsoft.edgemac", "com.brave.browser", "com.operasoftware.opera",
+            "company.thebrowser.browser", "com.vivaldi.vivaldi"]
+          guard !browsers.contains(where: { bundle.lowercased().hasPrefix($0) })
+            else { throw AXTarget.Failure.unsupported_browser }
+          target.nativeOnly = true
+          key = bundle
+          session = LiveSession(target, write: write)
+        }
+        return ["ok":true, "scope":web ? "web" : "application", "xid":id,
+          "pid":pid,"process_started":started,"title":title,
+          "context":Data(SHA256.hash(data: Data(key.utf8))).base64EncodedString()]
+      case "open_web":
+        guard session == nil, desktop == nil, let id = req["xid"] as? UInt32,
+          let write = req["write"] as? Bool, let target = try DesktopWindows.scope.resolve(id) as? AXTarget
+        else { throw PilotError.invalid_action }
+        browser = try AXTarget.WebSession(target, write: write)
+        return ["ok":true]
       case "open_desktop":
         guard session == nil, desktop == nil, let write = req["write"] as? Bool,
           LocalDisplay.unlocked() else { throw PilotError.stopped }
@@ -146,7 +194,7 @@ import ApplicationServices
         return result!
       }
     } catch {
-      return ["ok": false, "error": (error as? PilotError)?.rawValue ?? "window_unavailable"]
+      return ["ok": false, "error": (error as? PilotError)?.rawValue ?? (error as? AXTarget.Failure)?.rawValue ?? "window_unavailable"]
     }
   }
 }

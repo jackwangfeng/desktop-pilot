@@ -11,6 +11,7 @@ from pathlib import Path
 
 import gi
 from native_core import Core, direct_view
+import field_checks
 
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi as A
@@ -134,6 +135,15 @@ def collect(root):
                 and n.get_n_actions() == 1
             ):
                 ops.append("invoke")
+        # Only a presence bit for ordinary editable fields. Do not fetch text.
+        hint = {}
+        if "set_text" in ops and n.get_text_iface():
+            try:
+                length = n.get_character_count()
+                if length >= 0:
+                    hint["empty"] = length == 0
+            except GLib.Error:
+                pass
         descendants = []
         # Never export the input value or descend into a text editor's contents.
         if role not in (A.Role.TEXT, A.Role.ENTRY):
@@ -144,6 +154,7 @@ def collect(root):
         stack.extend(reversed(descendants))
         items.append(
             {
+                **hint,
                 "id": key,
                 "parent": parent,
                 "index": index,
@@ -176,7 +187,9 @@ def pin(info):
 
 
 class Bridge:
-    def __init__(self, wid, title, allow, desktop=False):
+    def __init__(self, wid, title, allow, desktop=False, checks=None):
+        self.checks = checks
+        self.expected = {}
         self.wid = str(wid)
         self.allow = allow
         self.desktop = desktop
@@ -262,6 +275,8 @@ class Bridge:
     def snapshot(self):
         w, root = self.current()
         controls, nodes = collect(root)
+        if self.checks:
+            self.expected = field_checks.resolve(self.checks, controls, nodes, A.Text.get_text)
         if rect(root) != w["rect"]:
             raise ValueError("window_moved")
         return {"window": w, "controls": controls}, nodes
@@ -282,10 +297,11 @@ class Bridge:
             self.core.reset()
             raise
 
-    @staticmethod
-    def execute(result, nodes):
+    def execute(self, result, nodes):
         if result.get("execute") is not True or result.get("id") not in nodes:
             raise ValueError("invalid_action")
+        if self.checks:
+            field_checks.check_write(result, self.expected, nodes, A.Text.get_text)
         node = nodes[result["id"]]
         if result["op"] == "set_text":
             ok = node.set_text_contents(result["value"])
@@ -338,6 +354,7 @@ if __name__ == "__main__":
         help="permit enumeration and selection of other accessible windows on this X11 display",
     )
     p.add_argument("--socket", type=Path)
+    p.add_argument("--field-checks", type=Path)
     p.add_argument("--direct", metavar="PRIVATE_IP",
                    help="share this window read-only over TLS and print a private invitation")
     p.add_argument("--direct-ai", metavar="PRIVATE_IP",
@@ -355,7 +372,12 @@ if __name__ == "__main__":
         if not a.direct or a.allow_actions or a.desktop or a.socket:
             p.error("--direct requires one read-only window and manages its own socket")
         a.live = True
-    bridge = Bridge(str(a.xid), a.title, a.allow_actions, desktop=a.desktop or a.ai_visible_windows)
+    checks = None
+    if a.field_checks:
+        if not a.socket or a.desktop or a.direct or a.direct_ai or not a.allow_actions:
+            p.error("--field-checks requires a single writable window and --socket")
+        checks = field_checks.validate(json.loads(a.field_checks.read_text(encoding="utf-8")))
+    bridge = Bridge(str(a.xid), a.title, a.allow_actions, desktop=a.desktop or a.ai_visible_windows, checks=checks)
     if a.live:
         from live_channel import LiveBridge
         from window_delta import WindowCapture

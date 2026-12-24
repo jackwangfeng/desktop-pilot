@@ -94,6 +94,18 @@ final class PilotCore {
           Unmanaged.passUnretained(video).toOpaque(), encodeVideo)
       }
     }
+    return try decode(result)
+  }
+
+  func processAX(_ payload: Object) throws -> Object {
+    guard let handle else { throw Failure.invalidResponse }
+    let json = try JSONSerialization.data(withJSONObject: payload)
+    return try decode(String(decoding: json, as: UTF8.self).withCString {
+      dp_process(handle, $0, nil, 0, nil, nil)
+    })
+  }
+
+  private func decode(_ result: UnsafeMutablePointer<CChar>?) throws -> Object {
     guard let result else { throw Failure.invalidResponse }
     defer { dp_release(result) }
     let data = Data(bytes: result, count: strlen(result))

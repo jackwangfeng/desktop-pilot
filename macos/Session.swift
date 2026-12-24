@@ -33,7 +33,7 @@ extension Target {
 }
 
 enum PilotError: String, Error {
-  case unstable_window, stale_image, expired_frame, invalid_action, read_only, stopped,
+  case user_takeover, unstable_window, stale_image, expired_frame, invalid_action, read_only, stopped,
     unsupported_window_size
 }
 
@@ -259,6 +259,9 @@ enum PilotError: String, Error {
                 req["locked"] as? Bool != true else { throw PilotError.read_only }
               if try screen.switchMode(event, change: &modeChange) { onModeChange() }
             } else {
+              if event["kind"] as? String == "pasteText" {
+                guard entireDesktop, req["locked"] as? Bool != true else { throw PilotError.read_only }
+              }
               try target.remoteInput(event)
             }
           }
@@ -303,6 +306,9 @@ enum PilotError: String, Error {
         reply["instant"] = true
         if req["nativeController"] as? Bool == true { reply["displayGeneration"] = displayGeneration }
         reply["ime"] = true
+        if req["locked"] as? Bool != true, target is DesktopTarget {
+          reply["pasteText"] = true
+        }
         // Cursor state is independent of image deltas, even on a "same" frame.
         // Empty array explicitly resets a custom cursor. Omission means unchanged.
         let shape = (target.cursorPacket() ?? []) as NSArray
@@ -316,6 +322,195 @@ enum PilotError: String, Error {
     reply["controls"] = [Object]()
     reply["window"] = ["title": "DesktopPilot", "rect": [0, 0, image.width, image.height], "xid": 0] as Object
     return reply
+  }
+
+  private var cachedAX: (Object, ContinuousClock.Instant)?
+  // Only distinct empty fields in one short-lived AX table may precede submit.
+  private var edited: [String:String] = [:]
+  private var submittedAX = false
+  private var pressedAX: [String] = []
+  // Only local control sessions can opt into following newly revealed buttons.
+  private let followsAX = ProcessInfo.processInfo.environment["PILOT_AX_TRANSITIONS"] == "1"
+  private let stagesAX: [String]? = ProcessInfo.processInfo.environment["PILOT_FORM_STAGES"]
+    .flatMap { try? JSONDecoder().decode([String].self,from:Data($0.utf8)) }
+  // HID counters reveal no key values. Foreground input cancels this task,
+  // even if the user stops typing before model inference finishes.
+  private let backgroundAX = ProcessInfo.processInfo.environment["PILOT_AX_BACKGROUND"] == "1"
+  private var inputBaseline: [UInt32]?
+  private func checkTakeover() throws {
+    guard followsAX, writable, !backgroundAX else { return }
+    let kinds: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+      .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .keyDown, .scrollWheel, .flagsChanged]
+    let current = kinds.map { CGEventSource.counterForEventType(.hidSystemState, eventType: $0) }
+    if let baseline = inputBaseline, baseline != current { throw PilotError.user_takeover }
+    inputBaseline = current
+  }
+  private let buttonBundle = ProcessInfo.processInfo.environment["PILOT_AX_BUTTON_BUNDLE"]
+  private var axCold = true
+  private var canPostButtons = false
+  private var formActionTimes: [Double] = []
+  // AX access has already been checked by Local. Overlap the remaining
+  // permission probes with read-only AX work. Join before returning any
+  // controls or changing focus, without yielding the session to another call.
+  private final class Preflight: @unchecked Sendable {
+    private let done = DispatchSemaphore(value: 0)
+    private var allowed = false
+
+    init(_ probe: @escaping @Sendable () -> Bool) {
+      DispatchQueue.global(qos: .userInitiated).async { [self] in
+        allowed = probe()
+        done.signal()
+      }
+    }
+
+    func result() -> Bool {
+      done.wait()
+      return allowed
+    }
+  }
+
+  func dispatchAX(_ req: Object) -> Object {
+    do {
+      guard !stopped, LocalDisplay.unlocked(), let ax = target as? AXTarget,
+        let op = req["op"] as? String else { throw PilotError.stopped }
+      try checkTakeover()
+      let screen = Preflight { CGPreflightScreenCaptureAccess() }
+      let post = canPostButtons && op == "invoke" ? Preflight { CGPreflightPostEventAccess() } : nil
+      var command = req
+      switch op {
+      case "live" where req["controls_only"] as? Bool == true: command = ["op":"observe"]
+      case "verify_text" where followsAX && writable && !submittedAX:
+        // Reuse the normal single-use lease and text authorization checks.
+        // Never call act for this operation or return the text we read.
+        command["op"] = "set_text"
+      case "set_text", "invoke": break
+      default: throw PilotError.invalid_action
+      }
+      let state: Object
+      // A planner can spend most of the two-second lease filling a form.
+      // Refresh only on a new observation, never while dispatching a write.
+      if op == "live" && (submittedAX || followsAX) { cachedAX = nil }
+      if op == "live", let (table,until) = cachedAX,
+         ContinuousClock.now.advanced(by:.seconds(1)) >= until {
+        guard let window = table["window"] as? Object else { throw PilotError.expired_frame }
+        try ax.checkWindow(window, background: backgroundAX)
+        for (field,text) in edited { try ax.checkField(field,value:text) }
+        cachedAX = nil
+      }
+      if let (table,until) = cachedAX {
+        guard ContinuousClock.now < until else { throw PilotError.expired_frame }
+        state = table
+      } else {
+        guard op == "live" else { throw PilotError.expired_frame }
+        let cold = axCold
+        axCold = false
+        if cold && followsAX && writable && !backgroundAX, let buttonBundle {
+          canPostButtons = ax.prepareButtonKeys(bundle: buttonBundle)
+        }
+        if cold && !followsAX {
+          _ = try ax.snapshot()
+          RunLoop.current.run(until: Date(timeIntervalSinceNow:0.14))
+        }
+        var first = try ax.snapshot()
+        var next = try ax.snapshot()
+        // A ready form needs no warm-up. Retry a cold, incomplete
+        // or changing AX tree once, still requiring two matching snapshots.
+        if cold && followsAX {
+          let ready = (first["controls"] as? [Object])?.contains {
+            ($0["actions"] as? [String])?.isEmpty == false
+          } ?? false
+          if !ready || !NSDictionary(dictionary:first).isEqual(to:next) {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow:0.14))
+            first = try ax.snapshot()
+            next = try ax.snapshot()
+          }
+        }
+        if canPostButtons && submittedAX && !NSDictionary(dictionary:first).isEqual(to:next) {
+          first = next
+          next = try ax.snapshot()
+        }
+        guard NSDictionary(dictionary:first).isEqual(to:next) else { throw PilotError.unstable_window }
+        state = first
+        if followsAX || !submittedAX || pressedAX.count < (stagesAX?.count ?? 0) {
+          cachedAX = (state,.now.advanced(by:.seconds(2)))
+        }
+      }
+      // Time window/target validation, Rust authorization and the AX call.
+      // Print only after the receipt observation, outside both measured calls.
+      let started = ProcessInfo.processInfo.systemUptime
+      if op != "live" || (writable && followsAX) {
+        guard let window = state["window"] as? Object else {throw PilotError.expired_frame}
+        try ax.checkWindow(window, background: backgroundAX)
+      }
+      guard screen.result() else { throw AXTarget.Failure.screen_recording_denied }
+      var reply = try core.processAX(["request":command, "state":state])
+      if op == "live" {
+        if submittedAX && !formActionTimes.isEmpty && !followsAX {
+          fputs("form_native_ms=\(formActionTimes)\n", stderr)
+          formActionTimes.removeAll()
+        }
+        reply["controls_only"] = true
+        if followsAX, let started = ax.processStarted, var window = reply["window"] as? Object {
+          window["process_started"] = started
+          reply["window"] = window
+        }
+        return reply
+      }
+      guard reply["execute"] as? Bool == true, writable, reply["ok"] as? Bool == true,
+        let id = reply["id"] as? String, reply["op"] as? String == (op == "verify_text" ? "set_text" : op) else {throw PilotError.invalid_action}
+      if submittedAX && (op != "invoke" || (stagesAX == nil && !followsAX)) { throw PilotError.invalid_action }
+      for (field,text) in edited {
+        try ax.checkField(field,value:text)
+      }
+      if op == "invoke" {
+        guard followsAX || !edited.isEmpty || submittedAX else { throw PilotError.invalid_action }
+        if followsAX || stagesAX != nil {
+          guard pressedAX.count < 8,
+            let rows = state["controls"] as? [Object],
+            let button = rows.first(where: { $0["id"] as? String == id }),
+            let name = button["name"] as? String, !name.isEmpty,
+            followsAX || stagesAX.map({ $0.count <= 7 && pressedAX.count < $0.count && name == $0[pressedAX.count] }) == true,
+            !pressedAX.contains(name), !rows.contains(where: {
+              $0["role"] as? String == "push-button" && pressedAX.contains($0["name"] as? String ?? "")
+            }) else { throw PilotError.invalid_action }
+          pressedAX.append(name)
+        }
+        submittedAX = true
+        cachedAX = nil
+      } else {
+        guard edited.count < 7, edited[id] == nil, let value = reply["value"] as? String
+          else { throw PilotError.invalid_action }
+        edited[id] = value
+      }
+      try checkTakeover()
+      guard let window = state["window"] as? Object else { throw PilotError.expired_frame }
+      if op == "verify_text" {
+        guard let expected = edited[id] else { throw PilotError.invalid_action }
+        try ax.checkWindow(window, background: backgroundAX)
+        try ax.checkField(id, value: expected)
+        return ["ok":true, "verified":true]
+      }
+      if let post, ax.nativeButton(id), post.result() {
+        try ax.pressForeground(id) {
+          try ax.checkWindow(window)
+          try checkTakeover()
+        }
+        try checkTakeover()
+        for (field, text) in edited { try ax.checkField(field, value: text) }
+      } else {
+        try ax.checkWindow(window, background: backgroundAX)
+        try ax.act(id, op: op, value: reply["value"] as? String, pixels: false, background: backgroundAX)
+      }
+      if submittedAX { edited.removeAll() }
+      formActionTimes.append((ProcessInfo.processInfo.systemUptime - started) * 1000)
+      return ["ok": true]
+    } catch {
+      core.reset()
+      cachedAX = nil
+      if req["op"] as? String != "live" || (error as? PilotError) == .user_takeover { stopped = true }
+      return ["ok":false, "error":(error as? PilotError)?.rawValue
+        ?? (error as? AXTarget.Failure)?.rawValue ?? "target_unavailable"]
+    }
   }
 
   func dispatch(_ req: Object) async -> Object {

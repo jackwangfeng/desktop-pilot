@@ -1,0 +1,3999 @@
+{
+  "crash.json": {
+    "ok": true,
+    "failed": [],
+    "phases": {
+      "before_dispatch": {
+        "runs": 60,
+        "passed": 60,
+        "submits": 60,
+        "repeated": 0,
+        "missed": 0
+      },
+      "before_receipt": {
+        "runs": 120,
+        "passed": 120,
+        "submits": 40,
+        "repeated": 0,
+        "missed": 80
+      },
+      "after_receipt": {
+        "runs": 60,
+        "passed": 60,
+        "submits": 40,
+        "repeated": 0,
+        "missed": 20
+      },
+      "parallel": {
+        "runs": 20,
+        "passed": 20,
+        "submits": 20,
+        "repeated": 0,
+        "missed": 0
+      }
+    },
+    "results": [
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_model_wait",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "bad_model_reply",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_model_wait",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "bad_model_reply",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_model_wait",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "bad_model_reply",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_model_wait",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "bad_model_reply",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_model_wait",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "bad_model_reply",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_model_wait",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "bad_model_reply",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_model_wait",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "bad_model_reply",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_model_wait",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "bad_model_reply",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_model_wait",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "bad_model_reply",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_first_observe",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_model_wait",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "missing_anchor",
+        "phase": "before_dispatch",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "bad_model_reply",
+        "phase": "before_dispatch",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_not_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_applied",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_field",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "dropped_button",
+        "phase": "before_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_field_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 0,
+          "repeated": 0,
+          "missed": 1
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "killed_button_receipt",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "finished",
+        "phase": "after_receipt",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "learn",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      },
+      {
+        "name": "parallel_same_id",
+        "phase": "parallel",
+        "mode": "replay",
+        "ok": true,
+        "problems": [],
+        "counts": {
+          "submits": 1,
+          "repeated": 0,
+          "missed": 0
+        }
+      }
+    ]
+  },
+  "afinal": {
+    "ok": true,
+    "failed": [],
+    "results": [
+      {
+        "name": "baseline",
+        "ok": true,
+        "problems": [],
+        "error": null,
+        "requests": 1,
+        "applied": [
+          "City",
+          "Team",
+          "Apply"
+        ],
+        "observes": 4,
+        "cancel_ms": null,
+        "elapsed_ms": 135.9
+      },
+      {
+        "name": "screen_changes_once",
+        "ok": true,
+        "problems": [],
+        "error": null,
+        "requests": 2,
+        "applied": [
+          "City",
+          "Team",
+          "Apply"
+        ],
+        "observes": 6,
+        "cancel_ms": null,
+        "elapsed_ms": 267.6
+      },
+      {
+        "name": "button_id_changes_once",
+        "ok": true,
+        "problems": [],
+        "error": null,
+        "requests": 2,
+        "applied": [
+          "City",
+          "Team",
+          "Apply"
+        ],
+        "observes": 6,
+        "cancel_ms": null,
+        "elapsed_ms": 338.3
+      },
+      {
+        "name": "change_after_streamed_field",
+        "ok": true,
+        "problems": [],
+        "error": null,
+        "requests": 2,
+        "applied": [
+          "City",
+          "Team",
+          "Apply"
+        ],
+        "observes": 6,
+        "cancel_ms": null,
+        "elapsed_ms": 268.8
+      },
+      {
+        "name": "button_id_changes_between_turns",
+        "ok": true,
+        "problems": [],
+        "error": null,
+        "requests": 2,
+        "applied": [
+          "City",
+          "Team",
+          "Apply"
+        ],
+        "observes": 4,
+        "cancel_ms": null,
+        "elapsed_ms": 65.2
+      },
+      {
+        "name": "screen_never_settles",
+        "ok": true,
+        "problems": [],
+        "error": "screen_unstable",
+        "requests": 3,
+        "applied": [],
+        "observes": 6,
+        "cancel_ms": null,
+        "elapsed_ms": 528.7
+      },
+      {
+        "name": "unstable_once",
+        "ok": true,
+        "problems": [],
+        "error": null,
+        "requests": 1,
+        "applied": [
+          "City",
+          "Team",
+          "Apply"
+        ],
+        "observes": 7,
+        "cancel_ms": null,
+        "elapsed_ms": 472.4
+      },
+      {
+        "name": "unstable_always",
+        "ok": true,
+        "problems": [],
+        "error": "unstable_window",
+        "requests": 1,
+        "applied": [],
+        "observes": 9,
+        "cancel_ms": null,
+        "elapsed_ms": 292.2
+      },
+      {
+        "name": "cancel_model_wait",
+        "ok": true,
+        "problems": [],
+        "error": "cancelled",
+        "requests": 1,
+        "applied": [],
+        "observes": 1,
+        "cancel_ms": 31.4,
+        "elapsed_ms": 81.4
+      },
+      {
+        "name": "cancel_hung_observe",
+        "ok": true,
+        "problems": [],
+        "error": "cancelled",
+        "requests": 1,
+        "applied": [],
+        "observes": 2,
+        "cancel_ms": 31.6,
+        "elapsed_ms": 227.7
+      },
+      {
+        "name": "cancel_hung_field",
+        "ok": true,
+        "problems": [],
+        "error": "outcome_unknown",
+        "requests": 1,
+        "applied": [
+          "City"
+        ],
+        "observes": 1,
+        "cancel_ms": 63.4,
+        "elapsed_ms": 167.9
+      },
+      {
+        "name": "cancel_hung_button",
+        "ok": true,
+        "problems": [],
+        "error": "outcome_unknown",
+        "requests": 1,
+        "applied": [
+          "City",
+          "Team",
+          "Apply"
+        ],
+        "observes": 3,
+        "cancel_ms": 31.4,
+        "elapsed_ms": 102.3
+      },
+      {
+        "name": "drop_after_field",
+        "ok": true,
+        "problems": [],
+        "error": "outcome_unknown",
+        "requests": 1,
+        "applied": [
+          "City"
+        ],
+        "observes": 1,
+        "cancel_ms": null,
+        "elapsed_ms": 126.4
+      },
+      {
+        "name": "drop_after_button",
+        "ok": true,
+        "problems": [],
+        "error": "outcome_unknown",
+        "requests": 1,
+        "applied": [
+          "City",
+          "Team",
+          "Apply"
+        ],
+        "observes": 3,
+        "cancel_ms": null,
+        "elapsed_ms": 141.3
+      }
+    ]
+  },
+  "rfinal": {
+    "ok": true,
+    "failed": [],
+    "results": [
+      {
+        "name": "learn_once",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 3.5,
+        "exit_code": 0,
+        "elapsed_ms": 116.6
+      },
+      {
+        "name": "two_tasks_share_nothing",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          },
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 2.8,
+        "exit_code": 0,
+        "elapsed_ms": 290.2
+      },
+      {
+        "name": "review_limit_is_per_task",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": null,
+            "requests": 5,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          },
+          {
+            "error": null,
+            "requests": 5,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 3.2,
+        "exit_code": 0,
+        "elapsed_ms": 239.4
+      },
+      {
+        "name": "values_missing",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": "skill_bindings_required",
+            "requests": 0,
+            "applied": []
+          },
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 1.1,
+        "exit_code": 0,
+        "elapsed_ms": 121.5
+      },
+      {
+        "name": "values_empty",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": "skill_bindings_required",
+            "requests": 0,
+            "applied": []
+          },
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 1.1,
+        "exit_code": 0,
+        "elapsed_ms": 108.2
+      },
+      {
+        "name": "value_for_unknown_field",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": "invalid_skill_values",
+            "requests": 0,
+            "applied": []
+          },
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 1.1,
+        "exit_code": 0,
+        "elapsed_ms": 88.7
+      },
+      {
+        "name": "value_not_in_goal",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": "invalid_skill_values",
+            "requests": 0,
+            "applied": []
+          },
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 1.1,
+        "exit_code": 0,
+        "elapsed_ms": 91.0
+      },
+      {
+        "name": "value_blank",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": "invalid_skill_values",
+            "requests": 0,
+            "applied": []
+          },
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 1.1,
+        "exit_code": 0,
+        "elapsed_ms": 111.8
+      },
+      {
+        "name": "value_with_newline",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": "invalid_skill_values",
+            "requests": 0,
+            "applied": []
+          },
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 7.6,
+        "exit_code": 0,
+        "elapsed_ms": 182.6
+      },
+      {
+        "name": "fields_swapped",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": "skill_value_mismatch",
+            "requests": 1,
+            "applied": []
+          },
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 1.1,
+        "exit_code": 0,
+        "elapsed_ms": 257.5
+      },
+      {
+        "name": "second_field_wrong",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": "skill_value_mismatch",
+            "requests": 1,
+            "applied": [
+              "City"
+            ]
+          },
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 1.1,
+        "exit_code": 0,
+        "elapsed_ms": 123.9
+      },
+      {
+        "name": "field_left_out",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": "incomplete_skill",
+            "requests": 1,
+            "applied": [
+              "City"
+            ]
+          },
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 1.3,
+        "exit_code": 0,
+        "elapsed_ms": 206.9
+      },
+      {
+        "name": "all_fields_left_out",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": "incomplete_skill",
+            "requests": 1,
+            "applied": []
+          },
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 4.4,
+        "exit_code": 0,
+        "elapsed_ms": 178.6
+      },
+      {
+        "name": "sigint_idle",
+        "ok": true,
+        "problems": [],
+        "tasks": [],
+        "exit_ms": 36.8,
+        "exit_code": 0,
+        "elapsed_ms": 144.2
+      },
+      {
+        "name": "sigint_idle_after_task",
+        "ok": true,
+        "problems": [],
+        "tasks": [
+          {
+            "error": null,
+            "requests": 1,
+            "applied": [
+              "City",
+              "Team",
+              "Apply"
+            ]
+          }
+        ],
+        "exit_ms": 34.3,
+        "exit_code": 0,
+        "elapsed_ms": 241.9
+      },
+      {
+        "name": "sigint_prepared",
+        "ok": true,
+        "problems": [],
+        "tasks": [],
+        "exit_ms": 16.7,
+        "exit_code": 0,
+        "elapsed_ms": 224.3
+      },
+      {
+        "name": "sigint_learning",
+        "ok": true,
+        "problems": [],
+        "tasks": [],
+        "exit_ms": 31.5,
+        "exit_code": 0,
+        "elapsed_ms": 141.1
+      }
+    ]
+  },
+  "mfinal": {
+    "ok": true,
+    "failed": [],
+    "results": [
+      {
+        "name": "roundtrip",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 14,
+        "median_ms": 7.3,
+        "max_ms": 116.4
+      },
+      {
+        "name": "unknown",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 9,
+        "median_ms": 4.9,
+        "max_ms": 89.0
+      },
+      {
+        "name": "correction",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 10,
+        "median_ms": 8.8,
+        "max_ms": 117.2
+      },
+      {
+        "name": "forget",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 11,
+        "median_ms": 17.7,
+        "max_ms": 97.6
+      },
+      {
+        "name": "forget_stale_id",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 4,
+        "median_ms": 15.5,
+        "max_ms": 80.6
+      },
+      {
+        "name": "literal_search",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 16,
+        "median_ms": 7.0,
+        "max_ms": 100.3
+      },
+      {
+        "name": "note",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 6,
+        "median_ms": 5.6,
+        "max_ms": 107.6
+      },
+      {
+        "name": "bad_keys",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 8,
+        "median_ms": 5.0,
+        "max_ms": 89.6
+      },
+      {
+        "name": "clear",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 9,
+        "median_ms": 9.0,
+        "max_ms": 96.1
+      },
+      {
+        "name": "isolation",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 8,
+        "median_ms": 7.3,
+        "max_ms": 98.5
+      },
+      {
+        "name": "parallel_writes",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 25,
+        "median_ms": 74.6,
+        "max_ms": 452.3
+      },
+      {
+        "name": "after_gap_10",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 31,
+        "median_ms": 14.9,
+        "max_ms": 104.7
+      },
+      {
+        "name": "after_gap_100",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 121,
+        "median_ms": 15.1,
+        "max_ms": 95.8
+      },
+      {
+        "name": "after_gap_1000",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 1021,
+        "median_ms": 14.9,
+        "max_ms": 92.9
+      }
+    ]
+  },
+  "macmf2": {
+    "ok": true,
+    "failed": [],
+    "results": [
+      {
+        "name": "roundtrip",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 14,
+        "median_ms": 5.1,
+        "max_ms": 8.7
+      },
+      {
+        "name": "unknown",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 9,
+        "median_ms": 5.2,
+        "max_ms": 8.8
+      },
+      {
+        "name": "correction",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 10,
+        "median_ms": 5.2,
+        "max_ms": 8.9
+      },
+      {
+        "name": "forget",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 11,
+        "median_ms": 4.6,
+        "max_ms": 6.2
+      },
+      {
+        "name": "forget_stale_id",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 4,
+        "median_ms": 5.1,
+        "max_ms": 6.6
+      },
+      {
+        "name": "literal_search",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 16,
+        "median_ms": 4.6,
+        "max_ms": 6.0
+      },
+      {
+        "name": "note",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 6,
+        "median_ms": 4.5,
+        "max_ms": 6.0
+      },
+      {
+        "name": "bad_keys",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 8,
+        "median_ms": 4.6,
+        "max_ms": 5.9
+      },
+      {
+        "name": "clear",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 9,
+        "median_ms": 4.7,
+        "max_ms": 6.0
+      },
+      {
+        "name": "isolation",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 8,
+        "median_ms": 4.9,
+        "max_ms": 8.6
+      },
+      {
+        "name": "parallel_writes",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 25,
+        "median_ms": 8.1,
+        "max_ms": 56.4
+      },
+      {
+        "name": "after_gap_10",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 31,
+        "median_ms": 4.7,
+        "max_ms": 11.2
+      },
+      {
+        "name": "after_gap_100",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 121,
+        "median_ms": 5.0,
+        "max_ms": 39.8
+      },
+      {
+        "name": "after_gap_1000",
+        "ok": true,
+        "problem": null,
+        "notes": [],
+        "calls": 1021,
+        "median_ms": 4.6,
+        "max_ms": 39.7
+      }
+    ]
+  },
+  "binaries": {
+    "Linux": [
+      "762b5da4a5fb299379b59b12d866397d7b3d4d7d29683699aa6393aea790d86f  target/release/pilot-agent",
+      "eed84c1eb91c1fc4453c3afe12d69a9d6c70285801f9283048df2109c6adce48  target/release/pilot-resident"
+    ],
+    "macOS": [
+      "99b1a8999f687ee17436155d0b2f6cc1e33f82ae0c2f19f46186d8a6313a0bef  target/release/pilot-agent",
+      "086091bb484af0ef90b3591ca2413dde2fdc6920fe48496201180d1159144216  target/release/pilot-resident"
+    ]
+  }
+}

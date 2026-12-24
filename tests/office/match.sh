@@ -115,7 +115,7 @@ if [[ ${1:-} == --miniwob ]]; then
 fi
 if [[ ${1:-} == --sites || ${1:-} == --holdout || ${1:-} == --field ]]; then
     export runner=tests/web/sites.py MATCH_MOVE=1
-    sha256sum tests/web/{chrome,sites,field,timing,score_sites}.py scripts/{web_agent,web_stream,web_recovery,desktop_agent}.py tests/office/{freefall_trial.py,match.sh} "$PILOT" > "$out/frozen.sha256"
+    sha256sum tests/flows/score.py tests/web/{chrome,sites,field,timing,score_sites}.py scripts/{web_agent,web_stream,web_recovery,desktop_agent}.py tests/office/{freefall_trial.py,match.sh} "$PILOT" > "$out/frozen.sha256"
     jobs=()
     i=0
     tasks=(calc length wiki date temp map python theme)
@@ -139,6 +139,7 @@ if [[ ${1:-} == --sites || ${1:-} == --holdout || ${1:-} == --field ]]; then
     done
     sha256sum --check "$out/frozen.sha256"
     target/ff-env/bin/python tests/web/score_sites.py "$out" "$1" >"$out/results.csv"
+    python3 tests/flows/score.py --web "$out/results.csv" | tee "$out/tiers.txt"
     exit 0
 fi
 if [[ ${1:-} == --selenium ]]; then

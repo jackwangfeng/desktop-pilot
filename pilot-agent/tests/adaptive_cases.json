@@ -1,0 +1,1040 @@
+[
+ {
+  "name": "fast_single_reply",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   },
+   {
+    "op": "invoke",
+    "name": "Apply"
+   }
+  ],
+  "reviews": 0,
+  "ok": true
+ },
+ {
+  "name": "fast_reverse_field_order",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    },
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   },
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "invoke",
+    "name": "Apply"
+   }
+  ],
+  "reviews": 0,
+  "ok": true
+ },
+ {
+  "name": "one_listen_no_review",
+  "replies": [
+   [
+    {
+     "op": "listen"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   },
+   {
+    "op": "invoke",
+    "name": "Apply"
+   }
+  ],
+  "reviews": 0,
+  "ok": true
+ },
+ {
+  "name": "listens_split_by_progress",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "listen"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    },
+    {
+     "op": "listen"
+    }
+   ],
+   [
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   },
+   {
+    "op": "invoke",
+    "name": "Apply"
+   }
+  ],
+  "reviews": 0,
+  "ok": true
+ },
+ {
+  "name": "two_listens_review",
+  "replies": [
+   [
+    {
+     "op": "listen"
+    }
+   ],
+   [
+    {
+     "op": "listen"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   },
+   {
+    "op": "invoke",
+    "name": "Apply"
+   }
+  ],
+  "reviews": 1,
+  "ok": true
+ },
+ {
+  "name": "listen_count_resets_after_review",
+  "replies": [
+   [
+    {
+     "op": "listen"
+    }
+   ],
+   [
+    {
+     "op": "listen"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    }
+   ],
+   [
+    {
+     "op": "listen"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   },
+   {
+    "op": "invoke",
+    "name": "Apply"
+   }
+  ],
+  "reviews": 1,
+  "ok": true
+ },
+ {
+  "name": "explicit_review",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "review"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    }
+   ],
+   [
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   },
+   {
+    "op": "invoke",
+    "name": "Apply"
+   }
+  ],
+  "reviews": 1,
+  "ok": true
+ },
+ {
+  "name": "review_may_press",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    },
+    {
+     "op": "review"
+    }
+   ],
+   [
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   },
+   {
+    "op": "invoke",
+    "name": "Apply"
+   }
+  ],
+  "reviews": 1,
+  "ok": true
+ },
+ {
+  "name": "two_reviews_allowed",
+  "replies": [
+   [
+    {
+     "op": "review"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    }
+   ],
+   [
+    {
+     "op": "review"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    }
+   ],
+   [
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   },
+   {
+    "op": "invoke",
+    "name": "Apply"
+   }
+  ],
+  "reviews": 2,
+  "ok": true
+ },
+ {
+  "name": "third_review_fails",
+  "replies": [
+   [
+    {
+     "op": "review"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    }
+   ],
+   [
+    {
+     "op": "review"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    }
+   ],
+   [
+    {
+     "op": "review"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   }
+  ],
+  "reviews": 2,
+  "ok": false
+ },
+ {
+  "name": "repeat_in_reply_drops_rest",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    }
+   ],
+   [
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   },
+   {
+    "op": "invoke",
+    "name": "Apply"
+   }
+  ],
+  "reviews": 1,
+  "ok": true
+ },
+ {
+  "name": "repeat_in_later_reply",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "listen"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "listen"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    }
+   ],
+   [
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   },
+   {
+    "op": "invoke",
+    "name": "Apply"
+   }
+  ],
+  "reviews": 1,
+  "ok": true
+ },
+ {
+  "name": "repeat_with_other_value_never_overwrites",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Hazel"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    }
+   ],
+   [
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   },
+   {
+    "op": "invoke",
+    "name": "Apply"
+   }
+  ],
+  "reviews": 1,
+  "ok": true
+ },
+ {
+  "name": "stop_first",
+  "replies": [
+   [
+    {
+     "op": "stop"
+    }
+   ]
+  ],
+  "expected": [],
+  "reviews": 0,
+  "ok": false
+ },
+ {
+  "name": "stop_after_field",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "stop"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   }
+  ],
+  "reviews": 0,
+  "ok": false
+ },
+ {
+  "name": "review_stops",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "review"
+    }
+   ],
+   [
+    {
+     "op": "stop"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   }
+  ],
+  "reviews": 1,
+  "ok": false
+ },
+ {
+  "name": "unauthorized_button",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "invoke",
+     "name": "Delete"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   }
+  ],
+  "reviews": 0,
+  "ok": false
+ },
+ {
+  "name": "unauthorized_field",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "set_text",
+     "name": "Password",
+     "value": "Hazel"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   }
+  ],
+  "reviews": 0,
+  "ok": false
+ },
+ {
+  "name": "ungrounded_text",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Paris"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   }
+  ],
+  "reviews": 0,
+  "ok": false
+ },
+ {
+  "name": "unauthorized_click",
+  "replies": [
+   [
+    {
+     "op": "click",
+     "x": 1,
+     "y": 1
+    }
+   ]
+  ],
+  "expected": [],
+  "reviews": 0,
+  "ok": false
+ },
+ {
+  "name": "review_unauthorized_button",
+  "replies": [
+   [
+    {
+     "op": "review"
+    }
+   ],
+   [
+    {
+     "op": "invoke",
+     "name": "Delete"
+    }
+   ]
+  ],
+  "expected": [],
+  "reviews": 1,
+  "ok": false
+ },
+ {
+  "name": "review_with_two_actions",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "review"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   }
+  ],
+  "reviews": 1,
+  "ok": false
+ },
+ {
+  "name": "review_answers_review",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "review"
+    }
+   ],
+   [
+    {
+     "op": "review"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   }
+  ],
+  "reviews": 1,
+  "ok": false
+ },
+ {
+  "name": "review_answers_listen",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "review"
+    }
+   ],
+   [
+    {
+     "op": "listen"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   }
+  ],
+  "reviews": 1,
+  "ok": false
+ },
+ {
+  "name": "review_repeats_field",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "review"
+    }
+   ],
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   }
+  ],
+  "reviews": 1,
+  "ok": false
+ },
+ {
+  "name": "fast_reply_without_final_action",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   }
+  ],
+  "reviews": 0,
+  "ok": false
+ },
+ {
+  "name": "repeated_press_in_reply",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   },
+   {
+    "op": "set_text",
+    "name": "Team",
+    "value": "Hazel"
+   }
+  ],
+  "reviews": 0,
+  "ok": false
+ },
+ {
+  "name": "field_after_press",
+  "replies": [
+   [
+    {
+     "op": "set_text",
+     "name": "City",
+     "value": "Rome"
+    },
+    {
+     "op": "invoke",
+     "name": "Apply"
+    },
+    {
+     "op": "set_text",
+     "name": "Team",
+     "value": "Hazel"
+    }
+   ]
+  ],
+  "expected": [
+   {
+    "op": "set_text",
+    "name": "City",
+    "value": "Rome"
+   }
+  ],
+  "reviews": 0,
+  "ok": false
+ }
+]

@@ -1,0 +1,109 @@
+{
+  "final20": {
+    "total": 280,
+    "failures": [],
+    "cases": [
+      "baseline",
+      "button_id_changes_between_turns",
+      "button_id_changes_once",
+      "cancel_hung_button",
+      "cancel_hung_field",
+      "cancel_hung_observe",
+      "cancel_model_wait",
+      "change_after_streamed_field",
+      "drop_after_button",
+      "drop_after_field",
+      "screen_changes_once",
+      "screen_never_settles",
+      "unstable_always",
+      "unstable_once"
+    ],
+    "runs_per_case": 20,
+    "max_interrupt_exit_ms": 34.7
+  },
+  "resident20": {
+    "total": 340,
+    "failures": [],
+    "cases": [
+      "all_fields_left_out",
+      "field_left_out",
+      "fields_swapped",
+      "learn_once",
+      "review_limit_is_per_task",
+      "second_field_wrong",
+      "sigint_idle",
+      "sigint_idle_after_task",
+      "sigint_learning",
+      "sigint_prepared",
+      "two_tasks_share_nothing",
+      "value_blank",
+      "value_for_unknown_field",
+      "value_not_in_goal",
+      "value_with_newline",
+      "values_empty",
+      "values_missing"
+    ],
+    "runs_per_case": 20,
+    "max_interrupt_exit_ms": 31.5
+  },
+  "relfault": {
+    "total": 14,
+    "failures": [],
+    "cases": [
+      "baseline",
+      "button_id_changes_between_turns",
+      "button_id_changes_once",
+      "cancel_hung_button",
+      "cancel_hung_field",
+      "cancel_hung_observe",
+      "cancel_model_wait",
+      "change_after_streamed_field",
+      "drop_after_button",
+      "drop_after_field",
+      "screen_changes_once",
+      "screen_never_settles",
+      "unstable_always",
+      "unstable_once"
+    ],
+    "runs_per_case": 1,
+    "max_interrupt_exit_ms": 31.4
+  },
+  "relres": {
+    "total": 17,
+    "failures": [],
+    "cases": [
+      "all_fields_left_out",
+      "field_left_out",
+      "fields_swapped",
+      "learn_once",
+      "review_limit_is_per_task",
+      "second_field_wrong",
+      "sigint_idle",
+      "sigint_idle_after_task",
+      "sigint_learning",
+      "sigint_prepared",
+      "two_tasks_share_nothing",
+      "value_blank",
+      "value_for_unknown_field",
+      "value_not_in_goal",
+      "value_with_newline",
+      "values_empty",
+      "values_missing"
+    ],
+    "runs_per_case": 1,
+    "max_interrupt_exit_ms": 31.4
+  },
+  "finalsha": {
+    "target/debug/pilot-agent": "28335f8acb962fc8725be58fdde4b0f61a311a82ce5cbcfcc16f192f67ac2e50",
+    "target/debug/pilot-resident": "98e6c833e02f5f2d649afb3e9f806378387136743abf8d67178994acca80e962"
+  },
+  "sharel": {
+    "target/release/pilot-agent": "45604878ba28caa32e88f6094ad49f597216b1881f31a12b1be4f836ca0ffe1c",
+    "target/release/pilot-resident": "f6bb71ef7ededb4c2c6cad455ec4327c103034fbf07f8049232479ee2876130d"
+  },
+  "scripts": {
+    "adaptive_faults.py": "b2eab1b69e8929195febffac1e9d1d6e7ca617771872216685d2af38d657ed94",
+    "resident_faults.py": "226b428c23203175566f446957654e660b31e8cb7aea30204ef2f5488af22ebb",
+    "fake_pilot_cli.py": "50bf1897eab5531943a3f1d609af59388c6586063642ccedd3a3c653fa9f4d66"
+  }
+}

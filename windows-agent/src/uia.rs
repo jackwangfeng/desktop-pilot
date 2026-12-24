@@ -390,7 +390,14 @@ impl Tree {
         Ok(rows)
     }
 
-    pub fn act(&self, id: &str, op: &str, value: Option<&str>) -> Result<()> {
+    pub fn act(
+        &self,
+        id: &str,
+        op: &str,
+        value: Option<&str>,
+        background: bool,
+        guard: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let (hwnd, pid) = self.target.ok_or(STALE)?;
         if !owns(hwnd, pid) {
             return Err("window_changed");
@@ -430,9 +437,112 @@ impl Tree {
         if &fresh != row || !allowed::<false>(&target.element, hwnd, pid) {
             return Err(STALE);
         }
-        action
-            .filter(|a| a.op() == op)
-            .ok_or("invalid_action")?
-            .run(value)
+        let action = action.filter(|a| a.op() == op).ok_or("invalid_action")?;
+        if background {
+            let edit = match (action, value) {
+                (Action::Edit(_), Some(s))
+                    if !s.is_empty()
+                        && s.chars().count() <= 256
+                        && !s.chars().any(char::is_control) =>
+                {
+                    Some(s)
+                }
+                (Action::Press(_), None) if row["role"] == "push-button" => None,
+                _ => return Err("unsupported_control"),
+            };
+            return background_action(&target.element, hwnd, pid, edit, guard);
+        }
+        guard()?;
+        action.run(value)
     }
+}
+
+// The WinForms UIA proxy can focus the editor during SetValue. Only message
+// verified native child controls. Never retry a timed-out write via another path.
+fn background_action(
+    node: &IUIAutomationElement,
+    root: HWND,
+    pid: u32,
+    value: Option<&str>,
+    guard: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::*,
+    };
+
+    // SAFETY: USER marshals WM_SETTEXT across processes. The buffer is live
+    // throughout the bounded call and contains a trailing NUL.
+    unsafe {
+        let child = node.CurrentNativeWindowHandle().map_err(|_| STALE)?;
+        let valid = || owns(child, pid) && IsChild(root, child).as_bool();
+        if !valid() {
+            return Err("unsupported_control");
+        }
+        let mut name = [0u16; 128];
+        let n = GetClassNameW(child, &mut name);
+        let class = String::from_utf16_lossy(&name[..n as usize]);
+        let send = |to, msg, w, param| {
+            let mut result = 0;
+            if SendMessageTimeoutW(
+                to,
+                msg,
+                WPARAM(w),
+                LPARAM(param),
+                SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                500,
+                Some(&mut result),
+            )
+            .0 == 0
+            {
+                Err("action_failed")
+            } else {
+                Ok(result)
+            }
+        };
+        let style = GetWindowLongW(child, GWL_STYLE);
+        let Some(value) = value else {
+            // Notify the verified button's own parent without BM_CLICK,
+            // which can activate the background form.
+            if !(class.eq_ignore_ascii_case("Button")
+                || class.starts_with("WindowsForms10.BUTTON."))
+                || style == 0
+            {
+                return Err("unsupported_control");
+            }
+            let parent = GetParent(child).map_err(|_| STALE)?;
+            let id = GetDlgCtrlID(child);
+            if !owns(parent, pid)
+                || !(parent == root || IsChild(root, parent).as_bool())
+                || !valid()
+                || GetDlgItem(Some(parent), id).ok() != Some(child)
+            {
+                return Err(STALE);
+            }
+            guard()?;
+            send(
+                parent,
+                WM_COMMAND,
+                (id as u16) as usize | ((BN_CLICKED as usize) << 16),
+                child.0 as isize,
+            )?;
+            return Ok(());
+        };
+        if !(class.eq_ignore_ascii_case("Edit") || class.starts_with("WindowsForms10.EDIT.")) {
+            return Err("unsupported_control");
+        }
+        let wide: Vec<u16> = value.encode_utf16().chain([0]).collect();
+        if style == 0
+            || style & (ES_READONLY | ES_PASSWORD) != 0
+            || send(child, WM_GETTEXTLENGTH, 0, 0)? != 0
+            || !valid()
+        {
+            return Err(STALE);
+        }
+        guard()?;
+        if send(child, WM_SETTEXT, 0, wide.as_ptr() as isize)? == 0 {
+            return Err("action_failed");
+        }
+    }
+    Ok(())
 }

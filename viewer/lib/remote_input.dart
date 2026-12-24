@@ -8,7 +8,29 @@ typedef PilotEvent = Map<String, Object>;
 
 /// Holds only unsent input. A drained batch is never put back on a retry.
 class RemoteInput {
-  RemoteInput({this.wake});
+  RemoteInput({this.wake, this.readPaste});
+  final Future<String?> Function()? readPaste;
+  bool pasteText = false;
+  bool _remoteCopy = false;
+
+  Future<void> _resolvePaste(PilotEvent ticket) async {
+    String? text;
+    try {
+      text = await readPaste!();
+    } finally {
+      // A disarm clears the queue. A late clipboard result cannot cross sessions.
+      if (_queue.contains(ticket)) {
+        if (full && pasteText && text != null) {
+          ticket['kind'] = 'pasteText';
+          ticket['text'] = text;
+        } else {
+          _queue.remove(ticket);
+        }
+        wake?.call();
+      }
+    }
+  }
+
   final void Function()? wake;
   bool instant = false;
   bool ime = false;
@@ -23,7 +45,9 @@ class RemoteInput {
 
   bool get dragging => _beat != null;
   bool get fast => full && instant;
-  bool get pending => _queue.isNotEmpty || (_hover != null && origin == null);
+  bool get pending => _queue.isNotEmpty
+      ? _queue.first['kind'] != 'readingPaste'
+      : _hover != null && origin == null;
   Offset? _first, _last, _sentDown;
   int? _pointer;
   Timer? _beat;
@@ -132,7 +156,15 @@ class RemoteInput {
   void shortcut(String key) {
     if (!full || _pointer != null || !_shortcuts.contains(key)) return;
     _flushClick();
-    if (_queue.length < 32) _enqueue({'kind': 'shortcut', 'key': key});
+    if (_queue.length >= 32) return;
+    if (key == 'c' || key == 'x') _remoteCopy = true;
+    if (key == 'v' && pasteText && !_remoteCopy && readPaste != null) {
+      final ticket = <String, Object>{'kind': 'readingPaste'};
+      _queue.add(ticket);
+      unawaited(_resolvePaste(ticket));
+      return;
+    }
+    _enqueue({'kind': 'shortcut', 'key': key});
   }
 
   void disarm({bool release = false}) {
@@ -144,6 +176,7 @@ class RemoteInput {
     _hover = null;
     origin = null;
     _queue.clear();
+    _remoteCopy = false;
     if (release && _sentDown != null) {
       _enqueue(_at('up', _sentDown!));
     } else {
@@ -163,7 +196,15 @@ class RemoteInput {
       _queue.add(_at('move', h));
       _hover = null;
     }
-    final batch = _queue.take(8).toList();
+    final batch = <PilotEvent>[];
+    for (final event in _queue.take(8)) {
+      if (event['kind'] == 'readingPaste') break;
+      if (event['kind'] == 'pasteText') {
+        if (batch.isEmpty) batch.add(event);
+        break;
+      }
+      batch.add(event);
+    }
     _queue.removeRange(0, batch.length);
     for (final event in batch) {
       switch (event['kind']) {
@@ -272,8 +313,11 @@ class RemoteInput {
     }
     if (keyboard.isControlPressed || keyboard.isMetaPressed) {
       final shortcutKey =
-          event.physicalKey == PhysicalKeyboardKey.keyC &&
+          event.physicalKey == PhysicalKeyboardKey.keyV &&
               event.logicalKey.keyLabel.length != 1
+          ? 'v'
+          : event.physicalKey == PhysicalKeyboardKey.keyC &&
+                event.logicalKey.keyLabel.length != 1
           ? 'c'
           : event.logicalKey == LogicalKeyboardKey.space
           ? 'space'

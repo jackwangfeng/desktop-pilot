@@ -13,8 +13,8 @@ import torch
 from PIL import Image
 from transformers import AutoModel, AutoProcessor, DynamicCache
 
-direct = sys.argv[1] == "joyact"
-joy = direct or sys.argv[1] == "joy"
+direct = sys.argv[1] in ("joyact", "miniact")
+joy = sys.argv[1] in ("joy", "joyact")
 path = "/data/models/" + ("JoyAI-VL-Interaction" if joy else "MiniCPM-o-4_5")
 kw = {
     "torch_dtype": torch.bfloat16,
@@ -46,13 +46,16 @@ class Session:
         self.pos = 0
         self.frames = 0
 
-    def decide(self, prompt, emit=None):
+    def decide(self, prompt, emit=None, flat=False):
         length = self.kv.get_seq_length()
         if not length:
             raise ValueError("no screen")
         t = time.perf_counter()
+        prefix = '["' if flat else ""
         q = tok(
-            "\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n",
+            "\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n"
+            + ("" if joy else "<think>\n\n</think>\n\n")
+            + prefix,
             return_tensors="pt",
             add_special_tokens=False,
         ).input_ids.cuda()
@@ -61,27 +64,35 @@ class Session:
         sent = 0
         try:
             for _ in range(36):
-                positions = (
-                    torch.arange(pos, pos + q.shape[1], device="cuda")
-                    .view(1, 1, -1)
-                    .expand(3, 1, -1)
-                )
-                out = model(
-                    input_ids=q,
-                    position_ids=positions,
-                    past_key_values=self.kv,
-                    use_cache=True,
-                    logits_to_keep=1,
-                )
+                if joy:
+                    positions = (
+                        torch.arange(pos, pos + q.shape[1], device="cuda")
+                        .view(1, 1, -1)
+                        .expand(3, 1, -1)
+                    )
+                    out = model(
+                        input_ids=q,
+                        position_ids=positions,
+                        past_key_values=self.kv,
+                        use_cache=True,
+                        logits_to_keep=1,
+                    )
+                else:
+                    out = model.llm(input_ids=q, past_key_values=self.kv, use_cache=True)
                 pos += q.shape[1]
                 q = out.logits[:, -1].argmax(-1, keepdim=True)
                 idx = q.item()
-                if idx in (tok.eos_token_id, 151645):
+                if idx in (tok.eos_token_id, tok.convert_tokens_to_ids("<|im_end|>")):
                     break
                 ids.append(idx)
-                text = tok.decode(ids)
+                text = prefix + tok.decode(ids)
                 if emit is None:
                     if text.rstrip().endswith("]"):
+                        if flat:
+                            try:
+                                json.loads(text)
+                            except ValueError:
+                                continue
                         break
                 else:
                     while "\n" in text[sent:]:
@@ -100,7 +111,7 @@ class Session:
         finally:
             self.kv.crop(length)
         return {
-            "text": tok.decode(ids),
+            "text": prefix + tok.decode(ids),
             "tokens": len(ids),
             "cache": length,
             "ms": round((time.perf_counter() - t) * 1000, 1),
@@ -201,12 +212,17 @@ def serve():
                 with conn, conn.makefile("rb") as reader:
                     conn.settimeout(60)
                     s = Session()
+                    frame_turn = None
                     try:
                         while line := reader.readline(2**21):
                             msg = json.loads(line)
                             if msg.get("reset"):
+                                frame_turn = None
                                 s = Session()
                             if direct and "prompt" in msg:
+                                if "turn" in msg and (not frame_turn or msg["turn"] != frame_turn):
+                                    raise ValueError("unbound decision")
+                                frame_turn = None
                                 if msg.get("stream_actions"):
 
                                     def emit(line, conn=conn):
@@ -218,7 +234,9 @@ def serve():
                                     out = s.decide(msg["prompt"][:4096], emit)
                                     out["end"] = True
                                 else:
-                                    out = s.decide(msg["prompt"][:4096])
+                                    out = s.decide(msg["prompt"][:4096], flat=msg.get("flat") is True)
+                                if "turn" in msg:
+                                    out["turn"] = msg["turn"]
                                 conn.sendall(json.dumps(out).encode() + b"\n")
                                 continue
                             with Image.open(
@@ -226,12 +244,14 @@ def serve():
                                 formats=["PNG"],
                             ) as im:
                                 if im.size != (384, 288) and not (
-                                    direct and im.size == (1024, 768)
+                                    direct and im.width <= 1024 and im.height <= 768
                                 ):
                                     raise ValueError(im.size)
                                 out = s.step(
                                     im.convert("RGB"), msg.get("question", "")[:512]
                                 )
+                            if "turn" in msg:
+                                frame_turn = out["turn"] = msg["turn"]
                             conn.sendall(json.dumps(out).encode() + b"\n")
                     except (
                         OSError,

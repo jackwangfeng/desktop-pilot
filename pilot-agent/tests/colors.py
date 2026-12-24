@@ -18,6 +18,7 @@ win.add(box)
 css = Gtk.CssProvider()
 css.load_from_data(b"""
 button {background-image:none; font-size:100px; font-weight:bold; color:white; text-shadow:none; border:0; box-shadow:none;}
+#hidden {background-color:#58616c;}
 #green {background-color:#159447;}
 #red {background-color:#c82130;}
 """)
@@ -49,6 +50,12 @@ for name in "AB":
 
 
 def swap():
+    hide = Path(receipt).with_name("hide")
+    if hide.exists():
+        for button in buttons.values():
+            button.set_name("hidden")
+        hide.unlink()
+        return False
     flag = Path(receipt).with_name("swap")
     if flag.exists():
         for name, button in buttons.items():

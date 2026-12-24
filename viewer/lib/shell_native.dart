@@ -16,6 +16,7 @@ import 'resident_share.dart';
 import 'pilot_update.dart';
 import 'share_setup.dart';
 import 'local_request.dart';
+import 'local_assistant.dart';
 import 'password_login.dart';
 export 'client_native.dart' show connectionError;
 
@@ -1182,7 +1183,14 @@ class _DesktopState extends State<_Desktop> {
 
   @override
   Widget build(BuildContext context) {
-    if (!connected) return Scaffold(body: _home());
+    if (!connected) {
+      return Scaffold(
+        body: _home(),
+        floatingActionButton: Platform.isMacOS || Platform.isWindows
+            ? const LocalAssistantButton()
+            : null,
+      );
+    }
     return Scaffold(
       backgroundColor: PilotColors.soft,
       body: Column(
