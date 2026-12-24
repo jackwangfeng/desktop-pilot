@@ -66,20 +66,7 @@ impl Watch {
 }
 
 pub(super) fn safe(text: &str) -> bool {
-    if text.is_empty() || text.len() > 2048 || text.contains('\0') {
-        return false;
-    }
-    let lower = text.to_ascii_lowercase();
-    ![
-        "pilot+tls://",
-        "pilot+relay://",
-        "pilot+ai://",
-        "pilot+file://",
-        "pilot://",
-        "#web=",
-    ]
-    .iter()
-    .any(|prefix| lower.contains(prefix))
+    !text.is_empty() && text.len() <= 2048 && !text.contains('\0')
 }
 
 pub(super) fn is_clip(event: &Value) -> bool {
@@ -189,13 +176,17 @@ mod tests {
         let mut reply = active.clone();
         apply(Some(&board), Some(&read), &mut reply);
         assert_eq!(reply["clipText"], write["text"]);
-        for secret in [
+        for link in [
             "pilot+tls://example",
             "test PILOT://host",
             "https://ip/#web=xxxxx",
-            "a\0b",
-            &"x".repeat(2049),
         ] {
+            let mut reply = active.clone();
+            board.write(link).unwrap();
+            apply(Some(&board), Some(&read), &mut reply);
+            assert_eq!(reply["clipText"], link);
+        }
+        for secret in ["a\0b", &"x".repeat(2049)] {
             let mut reply = active.clone();
             board.write(secret).unwrap();
             apply(Some(&board), Some(&read), &mut reply);

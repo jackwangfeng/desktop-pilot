@@ -274,14 +274,16 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                     value: copyOut,
                     onChanged: (v) => setState(() => copyOut = v!),
                     title: const Text('自动发送新复制的文本到控制端'),
-                    subtitle: const Text('仅发送新复制的纯文本，可能包含密码或验证码。不会授予手动读写权限。'),
+                    subtitle: const Text(
+                      '仅发送新复制的纯文本，可能包含邀请链接、密码或验证码。不会授予手动读写权限。',
+                    ),
                   ),
                 if (entire && ip != null && write)
                   CheckboxListTile(
                     value: clipboard,
                     onChanged: (v) => setState(() => clipboard = v!),
                     title: const Text('允许读写文本剪贴板'),
-                    subtitle: const Text('对方可手动获取或覆盖剪贴板文本，包括密码和验证码'),
+                    subtitle: const Text('对方可手动获取或覆盖剪贴板文本，包括邀请链接、密码和验证码'),
                   ),
               ],
             ],

@@ -30,11 +30,7 @@ bool validClipText(String text) =>
     text.isNotEmpty &&
     text.length <= 2048 &&
     !text.contains('\u0000') &&
-    utf8.encode(text).length <= 2048 &&
-    !RegExp(
-      r'pilot(?:\+(?:tls|relay|ai|file))?://|#web=',
-      caseSensitive: false,
-    ).hasMatch(text);
+    utf8.encode(text).length <= 2048;
 
 void main() {
   registerViewerFontLicense();
@@ -178,7 +174,7 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
       if (text == null ||
           !validClipText(text) ||
           utf8.encode(jsonEncode(text)).length > 3400) {
-        _notice('仅支持 2048 字节以内的纯文本，不传输邀请链接。');
+        _notice('仅支持 2048 字节以内的纯文本。');
         return null;
       }
       return text;
@@ -364,7 +360,7 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
         if (!_canClip || epoch != _clipEpoch) return;
         if (text == null || !validClipText(text)) {
           setState(_forgetClip);
-          _notice('仅支持 2048 字节以内的纯文本，不传输邀请链接。');
+          _notice('仅支持 2048 字节以内的纯文本。');
           return;
         }
         event['text'] = text;

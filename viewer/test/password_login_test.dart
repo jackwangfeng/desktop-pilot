@@ -30,7 +30,7 @@ void main() {
       validEndpoint(link.replaceFirst('123456789', '123456789:80')),
       isFalse,
     );
-    expect(validClipText(link), isFalse);
+    expect(validClipText(link), isTrue);
     final dir = Directory.systemTemp.createTempSync('pilot-history-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final file = File('${dir.path}/hosts.json');

@@ -372,6 +372,15 @@ void main() {
       feed.copied = '中文🙂';
       await tick();
       expect(writes, ['中文🙂']);
+      for (final link in [
+        'pilot+tls://test',
+        'https://test/#web=link',
+        '邀请 pilot+relay://test',
+      ]) {
+        feed.copied = link;
+        await tick();
+        expect(writes.removeLast(), link);
+      }
       await tester.tap(find.byTooltip('暂停接收远端复制的文本'));
       feed.copied = 'paused';
       await tick();
@@ -494,17 +503,17 @@ void main() {
     expect(reads, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
-  test('clipboard safety limits and invitation protection', () {
+  test('clipboard size limits and invitation support', () {
     expect(validClipText('😃' * 512), isTrue);
+    for (final text in ['', '😃' * 513, 'a\u0000b']) {
+      expect(validClipText(text), isFalse);
+    }
     for (final text in [
-      '',
-      '😃' * 513,
-      'a\u0000b',
       'PILOT+TLS://host',
       'pilot://test',
       'https://test/#web=link',
     ]) {
-      expect(validClipText(text), isFalse);
+      expect(validClipText(text), isTrue);
     }
   });
   testWidgets('clipboard actions require arming, user copy, and never replay', (

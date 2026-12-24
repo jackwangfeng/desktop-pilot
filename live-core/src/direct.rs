@@ -1537,7 +1537,7 @@ mod tests {
                             assert_eq!(req["nativeController"]==true,cfg!(target_os="macos") && slot==0);
                         }
                         seq+=1;
-                        let response=json!({"ok":true,"copyOut":true,"copied":"中文🙂","desktop":true,"control":true,"instant":true,"video":{"kind":"full","size":[100,80],"seq":seq}});
+                        let response=json!({"ok":true,"copyOut":true,"copied":match seq {4=>"pilot+tls://example",5=>"https://example/#web=test",_=>"中文🙂"},"desktop":true,"control":true,"instant":true,"video":{"kind":"full","size":[100,80],"seq":seq}});
                         writeln!(r.get_mut(),"{response}").unwrap();
                     }
                 }));
@@ -1581,7 +1581,10 @@ mod tests {
         let mut watch = live.clone();
         watch["follow"] = json!(true);
         watch["base"] = json!(2);
-        assert_eq!(exchange(&mut peers[0], watch)["copied"], "中文🙂");
+        for (base, text) in [(2, "中文🙂"), (3, "pilot+tls://example"), (4, "https://example/#web=test")] {
+            watch["base"] = json!(base);
+            assert_eq!(exchange(&mut peers[0], watch.clone())["copied"], text);
+        }
         drop(peers.remove(0));
         let until = Instant::now() + Duration::from_secs(2);
         while count() != 3 {
@@ -2096,7 +2099,7 @@ mod tests {
         assert_eq!(call(2, true), "跨平台🙂");
         assert!(call(3, true).is_null());
         *board.0.lock().unwrap() = (3, "pilot+ai://example");
-        assert!(call(4, true).is_null());
+        assert_eq!(call(4, true), "pilot+ai://example");
         *board.0.lock().unwrap() = (4, "paused");
         assert!(call(5, false).is_null());
         assert!(call(6, true).is_null());
@@ -2201,7 +2204,7 @@ mod tests {
             json!([read, read]),
             json!([read,{"kind":"key","key":"enter"}]),
             json!([{"kind":"clipRead","text":"bad"}]),
-            json!([{"kind":"clipWrite","text":"pilot+tls://local"}]),
+            json!([{"kind":"clipWrite","text":""}]),
         ] {
             assert_eq!(
                 authorize(&request(5, invalid), &secret, Some(&grant)),
@@ -2422,7 +2425,8 @@ mod tests {
         let event = json!({"kind":"pasteText","text":"中文\n🙂"});
         let grant = Grant::advertised(&msg).unwrap();
         assert!(grant.accepts(&event));
-        for text in ["", "pilot+tls://private", &"a".repeat(2049)] {
+        assert!(grant.accepts(&json!({"kind":"pasteText","text":"pilot+tls://private"})));
+        for text in ["", &"a".repeat(2049)] {
             assert!(!grant.accepts(&json!({"kind":"pasteText","text":text})));
         }
         for key in ["desktop", "pasteText", "control"] {

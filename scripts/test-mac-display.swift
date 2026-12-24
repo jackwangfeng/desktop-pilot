@@ -15,15 +15,19 @@ MainActor.assumeIsolated {
   }
   copyForTest("old")
   let changes = ClipboardChanges(board)
-  precondition(changes.take(excluding: nil) == nil)
+  precondition(changes.take() == nil)
   copyForTest("中文🙂")
-  precondition(changes.take(excluding: nil) == "中文🙂")
-  precondition(changes.take(excluding: nil) == nil)
+  precondition(changes.take() == "中文🙂")
+  precondition(changes.take() == nil)
   copyForTest("hidden")
   board.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
-  precondition(changes.take(excluding: nil) == nil)
-  copyForTest("pilot+tls://private")
-  precondition(changes.take(excluding: nil) == nil)
+  precondition(changes.take() == nil)
+  for link in ["pilot+tls://private", "https://example/#web=test", "邀请 pilot+relay://test"] {
+    copyForTest(link)
+    precondition(changes.take() == link)
+    precondition(changes.take() == nil)
+    precondition(App.readText(board) == link)
+  }
   var events: [CGEvent] = []
   try! DesktopTarget.dispatch(["kind":"shortcut", "key":"c"],
     box: CGRect(x:0,y:0,width:100,height:100),width:100,height:100) { events.append($0) }
@@ -40,7 +44,7 @@ MainActor.assumeIsolated {
   let field = NSTextView(frame: NSRect(x:0,y:0,width:500,height:100))
   precondition(field.readSelection(from: board, type: .string))
   precondition(field.string == sample)
-  precondition(changes.take(excluding: nil) == nil)
+  precondition(changes.take() == nil)
   events.removeAll()
   try! DesktopTarget.dispatch(["kind":"shortcut","key":"v"],
     box: CGRect(x:0,y:0,width:100,height:100),width:100,height:100) { events.append($0) }

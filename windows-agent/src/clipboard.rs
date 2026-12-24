@@ -86,20 +86,6 @@ fn check(text: &str) -> Result<()> {
     if text.len() > MAX_BYTES || text.is_empty() || text.contains('\0') {
         return Err("invalid_clipboard");
     }
-    let lower = text.to_ascii_lowercase();
-    if [
-        "pilot+ai://",
-        "pilot+file://",
-        "pilot+tls://",
-        "pilot+relay://",
-        "pilot://",
-        "#web=",
-    ]
-    .iter()
-    .any(|key| lower.contains(key))
-    {
-        return Err("clipboard_sensitive");
-    }
     Ok(())
 }
 
@@ -172,17 +158,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_credentials_and_invalid_text() {
+    fn accepts_links_and_rejects_invalid_text() {
+        for text in ["", "a\0b"] {
+            assert!(check(text).is_err());
+        }
         for text in [
-            "",
-            "a\0b",
             "Invite PILOT+TLS://example",
             "Invite PILOT+AI://example",
             "Invite pilot+File://example",
             "pilot://local",
             "https://host/#web=test",
         ] {
-            assert!(check(text).is_err());
+            assert!(check(text).is_ok());
         }
         assert!(check(&"😀".repeat(512)).is_ok());
         assert!(check(&"😀".repeat(513)).is_err());
@@ -201,11 +188,9 @@ mod tests {
         assert_eq!(SystemClipboard.read_copy().unwrap(), value);
         assert_eq!(SystemClipboard.sequence(), Some(after));
         assert_eq!(SystemClipboard.read().unwrap(), value);
-        assert!(
-            SystemClipboard
-                .write("https://example/#web=example")
-                .is_err()
-        );
-        assert_eq!(SystemClipboard.read().unwrap(), value);
+        for link in ["https://example/#web=example", "pilot+tls://private"] {
+            SystemClipboard.write(link).unwrap();
+            assert_eq!(SystemClipboard.read_copy().unwrap(), link);
+        }
     }
 }
