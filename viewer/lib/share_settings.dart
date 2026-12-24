@@ -17,6 +17,7 @@ class ShareSettings extends StatefulWidget {
     this.autoPort = true,
     required this.fixed,
     this.active = false,
+    this.liveCopyIp,
     this.ips = const [],
     this.startup,
     this.save = saveShareSettings,
@@ -24,6 +25,7 @@ class ShareSettings extends StatefulWidget {
   final int port;
   final bool autoPort;
   final bool active;
+  final String? liveCopyIp;
   final List<String> ips;
   final Map<String, dynamic>? startup;
   final bool fixed;
@@ -313,7 +315,11 @@ class _ShareSettingsState extends State<ShareSettings> {
                     CheckboxListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('自动发送新复制的文本到控制端'),
-                      subtitle: const Text('控制端可接收本机新复制的纯文本，可能包含密码和验证码。'),
+                      subtitle: Text(
+                        widget.liveCopyIp != null && ip == widget.liveCopyIp
+                            ? '更改此项并保存后立即用于当前共享。文本可能包含密码和验证码。'
+                            : '下次共享时生效，当前连接不变。文本可能包含密码和验证码。',
+                      ),
                       value: copyOut,
                       onChanged: busy
                           ? null

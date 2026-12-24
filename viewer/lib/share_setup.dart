@@ -56,7 +56,18 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
   late ShareScope scope = widget.scope;
   late String? ip = widget.ip;
   bool write = false, ai = false, audio = false, clipboard = false;
-  bool copyOut = false;
+  bool? _copyOverride;
+  bool get copyOut {
+    if (!write || scope != ShareScope.desktop || ip == null) return false;
+    if (_copyOverride != null) return _copyOverride!;
+    final startup = widget.preferences()['startup'];
+    return monitor == widget.monitor &&
+        startup is Map &&
+        startup['ip'] == ip &&
+        startup['control'] == true &&
+        startup['copyOut'] == true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final monitors = widget.monitors,
@@ -101,7 +112,7 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                   ai = false;
                   audio = false;
                   clipboard = false;
-                  copyOut = false;
+                  _copyOverride = null;
                 }),
               ),
               const SizedBox(height: 16),
@@ -126,7 +137,7 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                     write = false;
                     audio = false;
                     clipboard = false;
-                    copyOut = false;
+                    _copyOverride = null;
                   }),
                 ),
                 const SizedBox(height: 8),
@@ -184,7 +195,7 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                   ai = false;
                   audio = false;
                   clipboard = false;
-                  copyOut = false;
+                  _copyOverride = null;
                 }),
               ),
               if (ip != null && !ai)
@@ -261,7 +272,7 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                     write = v!;
                     if (!write) {
                       clipboard = false;
-                      copyOut = false;
+                      _copyOverride = null;
                     }
                   }),
                   title: Text(entire ? '允许远程控制整个桌面' : '允许操作'),
@@ -272,7 +283,7 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                 if (entire && ip != null && write)
                   CheckboxListTile(
                     value: copyOut,
-                    onChanged: (v) => setState(() => copyOut = v!),
+                    onChanged: (v) => setState(() => _copyOverride = v!),
                     title: const Text('自动发送新复制的文本到控制端'),
                     subtitle: const Text(
                       '仅发送新复制的纯文本，可能包含邀请链接、密码或验证码。不会授予手动读写权限。',

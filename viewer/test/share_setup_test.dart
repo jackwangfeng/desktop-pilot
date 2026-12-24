@@ -6,6 +6,66 @@ import 'package:pilot_viewer/share_settings.dart';
 
 void main() {
   testWidgets(
+    'Saved copy grant follows only the matching writable primary desktop',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(820, 1100));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const address = '192.168.0.117';
+      Future<void> show(String ip, bool control) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ShareSetupDialog(
+                key: UniqueKey(),
+                monitors: const ['Main', 'Secondary'],
+                choices: const [],
+                ips: const {address},
+                monitor: 0,
+                scope: ShareScope.desktop,
+                ip: address,
+                xid: 0,
+                preferences: () => {
+                  'startup': {'ip': ip, 'control': control, 'copyOut': true},
+                },
+                editSettings: () async {},
+                stopHint: 'Stop',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('自动发送新复制的文本到控制端'), findsNothing);
+        await tester.tap(find.text('允许远程控制整个桌面'));
+        await tester.pumpAndSettle();
+      }
+
+      bool selected() => tester
+          .widget<CheckboxListTile>(
+            find.widgetWithText(CheckboxListTile, '自动发送新复制的文本到控制端'),
+          )
+          .value!;
+      await show(address, true);
+      expect(selected(), isTrue);
+      await tester.tap(find.text('自动发送新复制的文本到控制端'));
+      await tester.pumpAndSettle();
+      expect(selected(), isFalse);
+      await show('192.168.0.118', true);
+      expect(selected(), isFalse);
+      await show(address, false);
+      expect(selected(), isFalse);
+      await show(address, true);
+      await tester.tap(find.text('Main'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Secondary').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('允许远程控制整个桌面'));
+      await tester.pumpAndSettle();
+      expect(selected(), isFalse);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
     'Windows share resets permissions when switching target and keeps actions visible',
     (tester) async {
       addTearDown(() => tester.binding.setSurfaceSize(null));

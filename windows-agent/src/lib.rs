@@ -208,15 +208,20 @@ pub extern "C" fn host_relay_status() -> i32 {
 /// This optional grant belongs to one writable LAN desktop invitation.
 #[unsafe(no_mangle)]
 pub extern "C" fn host_clipboard() -> *mut c_char {
-    grant_clipboard(false)
+    grant_clipboard(None)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn host_copy_out() -> *mut c_char {
-    grant_clipboard(true)
+    grant_clipboard(Some(true))
 }
 
-fn grant_clipboard(copies_only: bool) -> *mut c_char {
+#[unsafe(no_mangle)]
+pub extern "C" fn host_stop_copy_out() -> *mut c_char {
+    grant_clipboard(Some(false))
+}
+
+fn grant_clipboard(copies_only: Option<bool>) -> *mut c_char {
     exported(|| {
         let mut slot = HOST.lock().unwrap_or_else(|p| p.into_inner());
         let active = slot
@@ -224,10 +229,10 @@ fn grant_clipboard(copies_only: bool) -> *mut c_char {
             .filter(|s| !s.ai && s.display.is_some() && s.write)
             .ok_or("read_only")?;
         let direct = active.direct.as_mut().ok_or("not_sharing")?;
-        if copies_only {
-            direct.enable_copy_out(Arc::new(clipboard::SystemClipboard));
-        } else {
-            direct.enable_clipboard(Arc::new(clipboard::SystemClipboard));
+        match copies_only {
+            Some(true) => direct.enable_copy_out(Arc::new(clipboard::SystemClipboard)),
+            Some(false) => direct.disable_copy_out(),
+            None => direct.enable_clipboard(Arc::new(clipboard::SystemClipboard)),
         }
         Ok(json!({"ok":true}))
     })

@@ -8,8 +8,8 @@ import 'pilot_update.dart'
     if (dart.library.js_interop) 'pilot_update_stub.dart';
 
 const pilotCompany = '深圳市玖陆零壹科技有限责任公司';
-const pilotVersion = '0.18.3';
-const pilotBuild = '78';
+const pilotVersion = '0.18.4';
+const pilotBuild = '79';
 const _ink = PilotColors.ink;
 const _muted = PilotColors.muted;
 

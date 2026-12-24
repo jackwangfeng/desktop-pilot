@@ -444,6 +444,9 @@ struct Hub {
     ai: Option<ai::Invitation>,
     clipboard: std::sync::OnceLock<Arc<dyn Clipboard>>,
     copies: std::sync::OnceLock<Arc<dyn CopySource>>,
+    // Odd generations allow forwarding. Every transition invalidates the
+    // baseline, including disable + enable between two frames.
+    copy_epoch: std::sync::atomic::AtomicU64,
     audio: AudioSink,
     source: Source,
     secret: [u8; 32],
@@ -574,6 +577,7 @@ impl Hub {
         let mut audio = None;
         let mut grant = None;
         let mut copies = clipboard::Watch::default();
+        let mut copy_epoch = 0;
         let protocol = reader.tls().conn.alpn_protocol();
         let h264 = cfg!(target_os = "macos") && protocol == Some(b"pilot-avc1");
         let avc2 = cfg!(target_os = "macos") && protocol == Some(b"pilot-avc2");
@@ -766,7 +770,18 @@ impl Hub {
                     if let Some(source) = self.copies.get()
                         && matches!(reader, Transport::Native(_))
                     {
-                        copies.poll(source.as_ref(), follow, clip.is_some(), &mut value);
+                        let epoch = self.copy_epoch.load(Ordering::Acquire);
+                        if copy_epoch != epoch {
+                            copies = clipboard::Watch::default();
+                            copy_epoch = epoch;
+                        }
+                        if epoch % 2 == 1 {
+                            copies.poll(source.as_ref(), follow, clip.is_some(), &mut value);
+                            if self.copy_epoch.load(Ordering::Acquire) != epoch {
+                                value.as_object_mut().unwrap().remove("copied");
+                                value.as_object_mut().unwrap().remove("copyOut");
+                            }
+                        }
                     }
                     audio.as_ref().unwrap().attach(&mut value, sound);
                     quality_base = value
@@ -1061,6 +1076,7 @@ impl Direct {
             ai,
             clipboard: std::sync::OnceLock::new(),
             copies: std::sync::OnceLock::new(),
+            copy_epoch: Default::default(),
             audio: AudioSink::default(),
             source,
             secret,
@@ -1088,6 +1104,15 @@ impl Direct {
     }
     pub fn enable_copy_out(&self, source: Arc<dyn CopySource>) {
         let _ = self.hub.copies.set(source);
+        self.set_copy_out(true);
+    }
+    pub fn disable_copy_out(&self) {
+        self.set_copy_out(false);
+    }
+    fn set_copy_out(&self, enabled: bool) {
+        let _ = self.hub.copy_epoch.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            ((n % 2 == 1) != enabled).then(|| n.wrapping_add(1))
+        });
     }
     pub fn enable_clipboard(&self, clipboard: Arc<dyn Clipboard>) {
         let _ = self.hub.clipboard.set(clipboard);
@@ -2071,10 +2096,10 @@ mod tests {
                 .set_read_timeout(Some(Duration::from_secs(4)))
                 .unwrap();
             let mut reader = BufReader::new(socket);
-            for seq in 1..=8 {
+            for seq in 1..=14 {
                 let req: Value = serde_json::from_slice(&line(&mut reader, 1024).unwrap()).unwrap();
                 assert!(req.get("follow").is_none());
-                let reply = json!({"ok":true,"desktop":true,"control":seq<8,"video":{"kind":"same","size":[1280,800],"seq":seq}});
+                let reply = json!({"ok":true,"desktop":true,"control":seq<14,"video":{"kind":"same","size":[1280,800],"seq":seq}});
                 writeln!(reader.get_mut(), "{reply}").unwrap();
             }
         });
@@ -2097,7 +2122,7 @@ mod tests {
             }
             let r = exchange(&mut viewer, req);
             assert!(r["clipboard"].is_null());
-            assert_eq!(r["copyOut"] == true, seq < 7);
+            assert_eq!(r["copyOut"] == true, seq != 7 && seq < 13);
             r["copied"].clone()
         };
         assert!(call(0, false).is_null());
@@ -2110,8 +2135,22 @@ mod tests {
         *board.0.lock().unwrap() = (4, "paused");
         assert!(call(5, false).is_null());
         assert!(call(6, true).is_null());
-        *board.0.lock().unwrap() = (5, "revoked");
+        direct.disable_copy_out();
+        *board.0.lock().unwrap() = (5, "disabled");
         assert!(call(7, true).is_null());
+        direct.enable_copy_out(board.clone());
+        assert!(call(8, false).is_null());
+        assert!(call(9, true).is_null());
+        *board.0.lock().unwrap() = (6, "new");
+        assert_eq!(call(10, true), "new");
+        direct.disable_copy_out();
+        *board.0.lock().unwrap() = (7, "between");
+        direct.enable_copy_out(board.clone());
+        assert!(call(11, true).is_null());
+        *board.0.lock().unwrap() = (8, "resumed");
+        assert_eq!(call(12, true), "resumed");
+        *board.0.lock().unwrap() = (9, "revoked");
+        assert!(call(13, true).is_null());
         upstream.join().unwrap();
     }
 

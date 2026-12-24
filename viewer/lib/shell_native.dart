@@ -112,6 +112,7 @@ class _DesktopState extends State<_Desktop> {
   bool shareAudio = false;
   bool shareClipboard = false;
   bool shareCopies = false;
+  String? _liveCopyIp;
   DialogRoute<void>? sharePanel;
   static const stopHint = '在本机按 Ctrl+Alt+F10 可紧急停止共享';
   String get shareMode =>
@@ -179,7 +180,17 @@ class _DesktopState extends State<_Desktop> {
     return '${ips.first}:${preferences['port']}';
   }
 
+  void _setCopyOut(bool enabled) {
+    final call = _host
+        .lookupFunction<Pointer<Uint8> Function(), Pointer<Uint8> Function()>(
+          enabled ? 'host_copy_out' : 'host_stop_copy_out',
+        );
+    _result(call());
+  }
+
   Future<void> _editSettings() async {
+    final session = sharing;
+    final liveIp = _liveCopyIp;
     final current = _readPreferences();
     if (current['error'] != null || current['port'] == null) {
       _error('无法读取共享设置。');
@@ -193,6 +204,7 @@ class _DesktopState extends State<_Desktop> {
         autoPort: current['autoPort'] == true,
         fixed: current['fixed'] == true,
         active: active,
+        liveCopyIp: liveIp,
         startup: current['startup'],
         ips: (current['ips'] as List)
             .cast<String>()
@@ -206,7 +218,25 @@ class _DesktopState extends State<_Desktop> {
         accessInfo?['fixed'] = next['fixed'];
       });
       if (next['startup'] == null || next['fixed'] != true) _cancelResident();
-      _error('连接设置已保存');
+      final old = current['startup'];
+      final updated = next['startup'];
+      final wasOn = old?['copyOut'] == true;
+      final nowOn = updated?['copyOut'] == true;
+      if (liveIp != null &&
+          session == sharing &&
+          liveIp == _liveCopyIp &&
+          wasOn != nowOn &&
+          (nowOn ? updated : old)?['ip'] == liveIp) {
+        try {
+          _setCopyOut(nowOn);
+          setState(() => shareCopies = nowOn);
+          _error(nowOn ? '已保存，当前共享已开启自动发送新复制的文本' : '已保存，当前共享已关闭自动发送新复制的文本');
+        } catch (_) {
+          _error('设置已保存，当前共享未能切换剪贴板权限，请停止共享后重新开启。');
+        }
+        return;
+      }
+      _error(active && wasOn != nowOn ? '设置已保存，当前共享不变，下次启动共享时生效。' : '连接设置已保存');
     }
   }
 
@@ -471,6 +501,7 @@ class _DesktopState extends State<_Desktop> {
     shareAudio = false;
     shareClipboard = false;
     shareCopies = false;
+    _liveCopyIp = null;
   }
 
   void _watchSharing() {
@@ -847,12 +878,7 @@ class _DesktopState extends State<_Desktop> {
             }
             preferences = _readPreferences();
             if (entire && write && copyOut) {
-              final enableCopies = _host
-                  .lookupFunction<
-                    Pointer<Uint8> Function(),
-                    Pointer<Uint8> Function()
-                  >('host_copy_out');
-              _result(enableCopies());
+              _setCopyOut(true);
             }
             if (entire && write && clipboard) {
               final enable = _host
@@ -888,6 +914,9 @@ class _DesktopState extends State<_Desktop> {
           shareWrite = write;
           shareAudio = audio && entire && ip != null;
           shareCopies = copyOut && write && entire && ip != null;
+          _liveCopyIp = entire && write && monitors[monitor]['primary'] == true
+              ? ip
+              : null;
           shareClipboard = clipboard && write && entire && ip != null;
         });
       }
