@@ -13,7 +13,7 @@ class DecodedFrame {
   final int? textureId;
   final int width, height, seq, controls, bytes;
   final String title, kind;
-  final bool control, desktop, instant, ime, pasteText, audio;
+  final bool control, desktop, instant, ime, winIme, pasteText, audio;
   final MouseCursor? pointer;
   final bool? inputOk;
   final DisplayModes? displayModes;
@@ -43,6 +43,7 @@ class DecodedFrame {
     this.desktop = false,
     this.instant = false,
     this.ime = false,
+    this.winIme = false,
     this.pasteText = false,
     this.pointer,
     this.inputOk,

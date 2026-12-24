@@ -663,7 +663,8 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
         } else if (resized ||
             intentional ||
             old?.instant != fresh.instant ||
-            old?.ime != fresh.ime) {
+            old?.ime != fresh.ime ||
+            old?.winIme != fresh.winIme) {
           // Never carry a gesture across a coordinate or input-mode change.
           _disarm();
         }
@@ -684,6 +685,7 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
         input.desktop = fresh.desktop;
         input.instant = fresh.instant;
         input.ime = fresh.ime;
+        input.winIme = fresh.winIme;
         input.pasteText = fresh.pasteText;
         if (!fresh.audio) listening = false;
         frame = fresh;
@@ -874,7 +876,9 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
           if (input.full && input.ime && width >= (menu ? 530 : 450)) ...[
             if (input.composing)
               IconButton(
-                tooltip: '切换 Mac 输入法 (F4)',
+                tooltip: input.winIme
+                    ? '切换 Windows 输入法 (F4)，轻按 Shift 切换中英文'
+                    : '切换 Mac 输入法 (F4)',
                 icon: const Icon(Icons.language, color: accent),
                 onPressed: () {
                   input.switchIme();
@@ -882,13 +886,17 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
                 },
               ),
             Tooltip(
-              message: '切换 Mac 按键与直接输入文本',
+              message: '切换远端按键与直接输入文本',
               child: TextButton(
                 onPressed: () {
-                  setState(() => input.useMacKeys = !input.useMacKeys);
+                  setState(() => input.useRemoteKeys = !input.useRemoteKeys);
                   keys.requestFocus();
                 },
-                child: Text(input.useMacKeys ? 'Mac 输入法' : '直接文本'),
+                child: Text(
+                  input.useRemoteKeys
+                      ? (input.winIme ? 'Win 输入法' : 'Mac 输入法')
+                      : '直接文本',
+                ),
               ),
             ),
           ],

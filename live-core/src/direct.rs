@@ -207,6 +207,9 @@ pub(crate) fn sanitize(reply: &Value) -> io::Result<Value> {
         }
         if msg["desktop"] == true && reply["ime"] == true {
             msg["ime"] = Value::Bool(true);
+            if reply["winIme"] == true {
+                msg["winIme"] = Value::Bool(true);
+            }
         }
         if msg["desktop"] == true && reply["instant"] == true {
             msg["instant"] = Value::Bool(true);
@@ -229,6 +232,7 @@ struct Grant {
     instant: bool,
     paste_text: bool,
     ime: bool,
+    win_ime: bool,
     seq: u64,
     size: [u64; 2],
     at: Instant,
@@ -255,6 +259,7 @@ impl Grant {
             desktop: msg["desktop"] == true,
             paste_text: msg["pasteText"] == true,
             ime: msg["ime"] == true,
+            win_ime: msg["winIme"] == true,
             instant: msg["instant"] == true,
             seq,
             size,
@@ -295,6 +300,7 @@ impl Grant {
                     && map.len() == 2
                     && event["text"].as_str().is_some_and(clipboard::safe)
             }
+            Some("toggleIme") => self.desktop && self.ime && self.win_ime && map.len() == 1,
             Some("switchIme") => self.desktop && self.ime && map.len() == 1,
             Some("physical") => {
                 self.desktop
@@ -745,6 +751,7 @@ impl Hub {
                             "control",
                             "instant",
                             "ime",
+                            "winIme",
                             "pasteText",
                             "cursor",
                             "inputOk",
@@ -2228,6 +2235,7 @@ mod tests {
             instant: false,
             paste_text: false,
             ime: false,
+            win_ime: false,
             seq: 5,
             size: [620, 440],
             at: Instant::now(),
@@ -2444,6 +2452,19 @@ mod tests {
         let switch = json!({"kind":"switchIme"});
         let grant = Grant::advertised(&sanitize(&full).unwrap()).unwrap();
         assert!(grant.accepts(&physical) && grant.accepts(&switch));
+        let toggle = json!({"kind":"toggleIme"});
+        assert!(!grant.accepts(&toggle));
+        let mut win = full.clone();
+        win["winIme"] = json!(true);
+        let windows = Grant::advertised(&sanitize(&win).unwrap()).unwrap();
+        assert!(windows.accepts(&toggle));
+        assert!(!windows.accepts(&json!({"kind":"toggleIme","extra":true})));
+        for key in ["control", "desktop", "ime"] {
+            let mut denied = win.clone();
+            denied[key] = json!(false);
+            let clean = sanitize(&denied).unwrap();
+            assert!(clean.get("winIme").is_none());
+        }
         for field in ["desktop", "control", "ime"] {
             let mut m = full.clone();
             m[field] = json!(false);

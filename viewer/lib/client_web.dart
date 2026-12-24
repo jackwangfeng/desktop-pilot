@@ -48,6 +48,7 @@ extension type _Frame(JSObject _) implements JSObject {
   external bool get desktop;
   external bool get instant;
   external bool get ime;
+  external bool? get winIme;
   external bool? get inputOk;
   external String get cursor;
   external int get controls;
@@ -102,6 +103,7 @@ class PilotTransport {
           : DisplayModes.parse(jsonDecode(f.displayModes!)),
       instant: f.instant,
       ime: f.ime,
+      winIme: f.winIme == true,
       pointer: _pointer,
       inputOk: f.inputOk,
     );

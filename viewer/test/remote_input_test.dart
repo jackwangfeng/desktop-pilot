@@ -54,7 +54,7 @@ class _Feed extends PilotClient {
     stops++;
   }
 
-  bool desktop = false, instant = false, ime = false;
+  bool desktop = false, instant = false, ime = false, winIme = false;
   @override
   Future<PilotFrame> next({List<PilotEvent> input = const []}) async {
     if (buffered) {
@@ -92,6 +92,7 @@ class _Feed extends PilotClient {
       desktop: desktop,
       instant: instant,
       ime: ime,
+      winIme: winIme,
       inputOk: ack,
     );
   }
@@ -613,56 +614,83 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('Mac IME receives physical pinyin, selection and switch keys', (
-    tester,
-  ) async {
-    final feed = _Feed()
-      ..desktop = true
-      ..instant = true
-      ..ime = true;
-    await tester.binding.setSurfaceSize(const Size(1024, 768));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(
-      MaterialApp(home: PilotViewer(createClient: () => feed)),
+  for (final windows in [false, true]) {
+    final platform = windows ? 'Win' : 'Mac';
+    testWidgets(
+      '$platform IME receives physical pinyin, selection and switch keys',
+      (tester) async {
+        final feed = _Feed()
+          ..desktop = true
+          ..instant = true
+          ..ime = true
+          ..winIme = windows;
+        await tester.binding.setSurfaceSize(const Size(1024, 768));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          MaterialApp(home: PilotViewer(createClient: () => feed)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('退出控制'), findsOneWidget);
+        await tester.pump();
+        expect(find.text('$platform 输入法'), findsOneWidget);
+        for (final key in [
+          LogicalKeyboardKey.keyN,
+          LogicalKeyboardKey.keyI,
+          LogicalKeyboardKey.keyH,
+          LogicalKeyboardKey.keyA,
+          LogicalKeyboardKey.keyO,
+          LogicalKeyboardKey.space,
+          LogicalKeyboardKey.digit1,
+          LogicalKeyboardKey.backspace,
+        ]) {
+          await tester.sendKeyEvent(key);
+        }
+        await tester.pump(const Duration(milliseconds: 25));
+        expect(feed.events.map((e) => e['usage']), [
+          17,
+          12,
+          11,
+          4,
+          18,
+          44,
+          30,
+          42,
+        ]);
+        expect(feed.events.every((e) => e['kind'] == 'physical'), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.f4);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.tap(
+          find.byTooltip(
+            windows ? '切换 Windows 输入法 (F4)，轻按 Shift 切换中英文' : '切换 Mac 输入法 (F4)',
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 25));
+        expect(feed.events.skip(8).map((e) => e['kind']), [
+          'switchIme',
+          'switchIme',
+          'switchIme',
+        ]);
+        feed.events.clear();
+        await tester.sendKeyEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(feed.events, [
+          if (windows) {'kind': 'toggleIme'},
+          {'kind': 'physical', 'usage': 4, 'shift': true},
+        ]);
+        await tester.tap(find.text('$platform 输入法'));
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyA, character: 'a');
+        await tester.pump(const Duration(milliseconds: 25));
+        expect(feed.events.last, {'kind': 'text', 'text': 'a'});
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
     );
-    await tester.pump(const Duration(milliseconds: 50));
-    expect(find.text('退出控制'), findsOneWidget);
-    await tester.pump();
-    expect(find.text('Mac 输入法'), findsOneWidget);
-    for (final key in [
-      LogicalKeyboardKey.keyN,
-      LogicalKeyboardKey.keyI,
-      LogicalKeyboardKey.keyH,
-      LogicalKeyboardKey.keyA,
-      LogicalKeyboardKey.keyO,
-      LogicalKeyboardKey.space,
-      LogicalKeyboardKey.digit1,
-      LogicalKeyboardKey.backspace,
-    ]) {
-      await tester.sendKeyEvent(key);
-    }
-    await tester.pump(const Duration(milliseconds: 25));
-    expect(feed.events.map((e) => e['usage']), [17, 12, 11, 4, 18, 44, 30, 42]);
-    expect(feed.events.every((e) => e['kind'] == 'physical'), isTrue);
-    await tester.sendKeyEvent(LogicalKeyboardKey.f4);
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-    await tester.sendKeyEvent(LogicalKeyboardKey.space);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-    await tester.tap(find.byTooltip('切换 Mac 输入法 (F4)'));
-    await tester.pump(const Duration(milliseconds: 25));
-    expect(feed.events.skip(8).map((e) => e['kind']), [
-      'switchIme',
-      'switchIme',
-      'switchIme',
-    ]);
-    await tester.tap(find.text('Mac 输入法'));
-    await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.keyA, character: 'a');
-    await tester.pump(const Duration(milliseconds: 25));
-    expect(feed.events.last, {'kind': 'text', 'text': 'a'});
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
-
+  }
   testWidgets(
     'No replay of pending taps, no double submission, bounded input batches',
     (tester) async {

@@ -34,8 +34,18 @@ class RemoteInput {
   final void Function()? wake;
   bool instant = false;
   bool ime = false;
-  bool useMacKeys = true;
-  bool get composing => full && ime && useMacKeys;
+  bool winIme = false;
+  bool useRemoteKeys = true;
+  PhysicalKeyboardKey? _shiftTap;
+  bool get composing => full && ime && useRemoteKeys;
+
+  void toggleIme() {
+    if (!composing || !winIme || _pointer != null || _queue.length >= 32) {
+      return;
+    }
+    _flushClick();
+    _enqueue({'kind': 'toggleIme'});
+  }
 
   void switchIme() {
     if (!composing || _pointer != null || _queue.length >= 32) return;
@@ -67,6 +77,7 @@ class RemoteInput {
     // Reserve room for a complete drag even under backpressure.
     if (!fast || _pointer != null || _queue.length > 29) return;
     _hover = null;
+    _shiftTap = null;
     _pointer = pointer;
     origin = _last = point;
   }
@@ -173,6 +184,7 @@ class RemoteInput {
     _pointer = null;
     _first = _last = null;
     enabled = false;
+    _shiftTap = null;
     _hover = null;
     origin = null;
     _queue.clear();
@@ -295,6 +307,25 @@ class RemoteInput {
   static final _nonPrintable = RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]');
   KeyEventResult key(FocusNode node, KeyEvent event) {
     final keyboard = HardwareKeyboard.instance;
+    // Microsoft Pinyin uses a lone Shift release for Chinese/English.
+    // Never toggle for Shift+letter, Ctrl+Shift or a lost focus event.
+    final priorShift = _shiftTap;
+    _shiftTap = null;
+    if (winIme &&
+        composing &&
+        !event.synthesized &&
+        _pointer == null &&
+        (event.physicalKey == PhysicalKeyboardKey.shiftLeft ||
+            event.physicalKey == PhysicalKeyboardKey.shiftRight)) {
+      if (event is KeyDownEvent && keyboard.physicalKeysPressed.length == 1) {
+        _shiftTap = event.physicalKey;
+      } else if (event is KeyUpEvent &&
+          priorShift == event.physicalKey &&
+          keyboard.physicalKeysPressed.isEmpty) {
+        toggleIme();
+      }
+      return KeyEventResult.handled;
+    }
     if (!enabled ||
         _pointer != null ||
         event is KeyUpEvent ||

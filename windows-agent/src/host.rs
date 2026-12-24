@@ -647,6 +647,8 @@ impl Connection {
             self.last_frame = Some((seq, (w, h), Instant::now()));
             reply["control"] = json!(true);
             reply["instant"] = json!(true);
+            reply["ime"] = json!(true);
+            reply["winIme"] = json!(true);
             reply["displayGeneration"] = json!(self.generation);
             if let Some(ok) = accepted {
                 reply["inputOk"] = json!(ok);

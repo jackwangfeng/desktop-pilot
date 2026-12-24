@@ -77,6 +77,7 @@ pub struct Frame {
     pub cursor: Value,
     pub paste_text: bool,
     pub ime: bool,
+    pub win_ime: bool,
     pub instant: bool,
     pub control: bool,
     pub input_ok: Option<bool>,
@@ -721,6 +722,10 @@ impl Decoder {
             },
             paste_text: msg["desktop"] == true && msg["control"] == true && msg["pasteText"] == true,
             ime: msg["ime"] == true,
+            win_ime: msg["ime"] == true
+                && msg["winIme"] == true
+                && msg["desktop"] == true
+                && msg["control"] == true,
             instant: msg["instant"] == true,
             desktop: msg["desktop"] == true,
             display_modes: if msg["desktop"] == true
@@ -780,7 +785,7 @@ mod ffi {
             .and_then(|text| s.decoder.decode_frame(text, false))
         {
             Ok(f) => {
-                s.metadata=json!({"copyRect":s.decoder.motion_copy,"damage":s.decoder.damage,"width":f.width,"height":f.height,"seq":f.seq,"kind":f.kind,"window":f.window,"controls":f.controls,"cursor":f.cursor,"ime":f.ime,"pasteText":f.paste_text,"instant":f.instant,"inputLane":s.decoder.input_lane.take(),"desktop":f.desktop,"displayModes":f.display_modes,"control":f.control,"audio":f.audio.is_some(),"soundModes":f.sound_modes,"copyOut":f.copy_out,"copied":f.copied,"clipboard":f.clipboard,"clipText":f.clip_text,"inputOk":f.input_ok}).to_string().into_bytes();
+                s.metadata=json!({"copyRect":s.decoder.motion_copy,"damage":s.decoder.damage,"width":f.width,"height":f.height,"seq":f.seq,"kind":f.kind,"window":f.window,"controls":f.controls,"cursor":f.cursor,"ime":f.ime,"winIme":f.win_ime,"pasteText":f.paste_text,"instant":f.instant,"inputLane":s.decoder.input_lane.take(),"desktop":f.desktop,"displayModes":f.display_modes,"control":f.control,"audio":f.audio.is_some(),"soundModes":f.sound_modes,"copyOut":f.copy_out,"copied":f.copied,"clipboard":f.clipboard,"clipText":f.clip_text,"inputOk":f.input_ok}).to_string().into_bytes();
                 s.audio = f.audio.unwrap_or_default();
                 1
             }
