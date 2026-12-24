@@ -307,11 +307,13 @@ class _ShareSettingsState extends State<ShareSettings> {
                           ? null
                           : (v) => setState(() => lockControl = v == true),
                     ),
-                  if (control && defaultTargetPlatform == TargetPlatform.macOS)
+                  if (control &&
+                      (defaultTargetPlatform == TargetPlatform.macOS ||
+                          defaultTargetPlatform == TargetPlatform.windows))
                     CheckboxListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('自动发送新复制的文本到控制端'),
-                      subtitle: const Text('控制端可接收 Mac 新复制的纯文本，可能包含密码和验证码。'),
+                      subtitle: const Text('控制端可接收本机新复制的纯文本，可能包含密码和验证码。'),
                       value: copyOut,
                       onChanged: busy
                           ? null

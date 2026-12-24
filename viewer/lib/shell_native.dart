@@ -111,11 +111,13 @@ class _DesktopState extends State<_Desktop> {
   bool shareWrite = false;
   bool shareAudio = false;
   bool shareClipboard = false;
+  bool shareCopies = false;
   DialogRoute<void>? sharePanel;
   static const stopHint = '在本机按 Ctrl+Alt+F10 可紧急停止共享';
   String get shareMode =>
       (shareWrite ? '允许控制' : '只读') +
       (shareAudio ? ' · 系统声音' : '') +
+      (shareCopies ? ' · 自动发送复制文本' : '') +
       (shareClipboard ? ' · 文本剪贴板' : '');
   bool get aiActive => sharing?.startsWith('pilot+ai://') == true;
   bool get desktopActive => sharing != null && shareScope == ShareScope.desktop;
@@ -468,6 +470,7 @@ class _DesktopState extends State<_Desktop> {
     shareWrite = false;
     shareAudio = false;
     shareClipboard = false;
+    shareCopies = false;
   }
 
   void _watchSharing() {
@@ -665,10 +668,12 @@ class _DesktopState extends State<_Desktop> {
         bool ai = false;
         bool audio = false;
         bool clipboard = false;
+        bool copyOut = false;
         if (automatic) {
           ip = requested;
           scope = ShareScope.desktop;
           write = startup['control'] == true;
+          copyOut = write && startup['copyOut'] == true;
         }
         if (!automatic) {
           final selection = await showDialog<ShareSelection>(
@@ -687,8 +692,17 @@ class _DesktopState extends State<_Desktop> {
             ),
           );
           if (selection == null || !mounted) return;
-          (:scope, :ip, :xid, :monitor, :write, :ai, :audio, :clipboard) =
-              selection;
+          (
+            :scope,
+            :ip,
+            :xid,
+            :monitor,
+            :write,
+            :ai,
+            :audio,
+            :clipboard,
+            :copyOut,
+          ) = selection;
         }
         final entire = scope == ShareScope.desktop;
         ai = ai && !entire && ip != null;
@@ -736,6 +750,7 @@ class _DesktopState extends State<_Desktop> {
                 width: 400,
                 child: Text(
                   '${label(monitor)}\n获得邀请链接的人可以操作鼠标和键盘、打开文件或修改系统设置。请只将链接发给你信任的人。'
+                  '${copyOut ? '\n\n新复制的文本将自动发送到控制端，可能包含密码和验证码。' : ''}'
                   '${clipboard ? '\n\n已允许读写文本剪贴板，可能包含密码或验证码。' : ''}\n\n$stopHint。',
                 ),
               ),
@@ -831,6 +846,14 @@ class _DesktopState extends State<_Desktop> {
               uri = _result(direct(bind))['uri'] as String;
             }
             preferences = _readPreferences();
+            if (entire && write && copyOut) {
+              final enableCopies = _host
+                  .lookupFunction<
+                    Pointer<Uint8> Function(),
+                    Pointer<Uint8> Function()
+                  >('host_copy_out');
+              _result(enableCopies());
+            }
             if (entire && write && clipboard) {
               final enable = _host
                   .lookupFunction<
@@ -864,6 +887,7 @@ class _DesktopState extends State<_Desktop> {
           monitorLabel = entire ? label(monitor) : '';
           shareWrite = write;
           shareAudio = audio && entire && ip != null;
+          shareCopies = copyOut && write && entire && ip != null;
           shareClipboard = clipboard && write && entire && ip != null;
         });
       }

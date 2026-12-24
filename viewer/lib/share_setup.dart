@@ -21,6 +21,7 @@ typedef ShareSelection = ({
   bool ai,
   bool audio,
   bool clipboard,
+  bool copyOut,
 });
 
 class ShareSetupDialog extends StatefulWidget {
@@ -55,6 +56,7 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
   late ShareScope scope = widget.scope;
   late String? ip = widget.ip;
   bool write = false, ai = false, audio = false, clipboard = false;
+  bool copyOut = false;
   @override
   Widget build(BuildContext context) {
     final monitors = widget.monitors,
@@ -99,6 +101,7 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                   ai = false;
                   audio = false;
                   clipboard = false;
+                  copyOut = false;
                 }),
               ),
               const SizedBox(height: 16),
@@ -123,6 +126,7 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                     write = false;
                     audio = false;
                     clipboard = false;
+                    copyOut = false;
                   }),
                 ),
                 const SizedBox(height: 8),
@@ -180,6 +184,7 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                   ai = false;
                   audio = false;
                   clipboard = false;
+                  copyOut = false;
                 }),
               ),
               if (ip != null && !ai)
@@ -254,13 +259,23 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                   value: write,
                   onChanged: (v) => setState(() {
                     write = v!;
-                    if (!write) clipboard = false;
+                    if (!write) {
+                      clipboard = false;
+                      copyOut = false;
+                    }
                   }),
                   title: Text(entire ? '允许远程控制整个桌面' : '允许操作'),
                   subtitle: Text(
                     entire ? '对方可以使用鼠标和键盘操作本机应用' : '允许切换焦点、修改文字和点击控件',
                   ),
                 ),
+                if (entire && ip != null && write)
+                  CheckboxListTile(
+                    value: copyOut,
+                    onChanged: (v) => setState(() => copyOut = v!),
+                    title: const Text('自动发送新复制的文本到控制端'),
+                    subtitle: const Text('仅发送新复制的纯文本，可能包含密码或验证码。不会授予手动读写权限。'),
+                  ),
                 if (entire && ip != null && write)
                   CheckboxListTile(
                     value: clipboard,
@@ -288,6 +303,7 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
             ai: ai,
             audio: audio,
             clipboard: clipboard,
+            copyOut: copyOut,
           )),
           child: Text(
             ai

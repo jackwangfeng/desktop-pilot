@@ -57,6 +57,7 @@ void main() {
       );
       await click('共享系统声音');
       await click('允许远程控制整个桌面');
+      await click('自动发送新复制的文本到控制端');
       await click('允许读写文本剪贴板');
       await click('窗口');
       await click('桌面');
@@ -72,6 +73,7 @@ void main() {
         xid: 12,
         write: false,
         clipboard: false,
+        copyOut: false,
         audio: false,
         ai: false,
       ));

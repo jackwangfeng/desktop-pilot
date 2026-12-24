@@ -347,10 +347,8 @@ class _Rust {
           : (m['copyRect'] as List?)?.cast<int>(),
       audio: audio,
       displayModes: secure ? DisplayModes.parse(m['displayModes']) : null,
-      copyOut: secure && Platform.isWindows && m['copyOut'] == true,
-      copied: secure && Platform.isWindows && m['copyOut'] == true
-          ? m['copied'] as String?
-          : null,
+      copyOut: secure && m['copyOut'] == true,
+      copied: secure && m['copyOut'] == true ? m['copied'] as String? : null,
       clipboard: secure && m['clipboard'] == true,
       clipText: secure ? m['clipText'] as String? : null,
       control: secure && m['control'] == true,

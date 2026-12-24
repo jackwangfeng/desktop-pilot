@@ -199,7 +199,9 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
   bool _receiveCopies = true;
   bool get _canReceive =>
       !kIsWeb &&
-      defaultTargetPlatform == TargetPlatform.windows &&
+      (defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.linux) &&
       link == _Link.live &&
       frame?.copyOut == true &&
       frame?.desktop == true &&
@@ -209,7 +211,7 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
     try {
       await Clipboard.setData(ClipboardData(text: text));
     } catch (_) {
-      if (mounted) _notice('写入 Windows 剪贴板失败，请重新复制。');
+      if (mounted) _notice('写入本机剪贴板失败，请重新复制。');
     }
   }
 
@@ -1041,7 +1043,7 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
               Text('${f.width} × ${f.height}'),
               if (_canReceive)
                 IconButton(
-                  tooltip: _receiveCopies ? '暂停接收 Mac 复制的文本' : '接收 Mac 复制的文本',
+                  tooltip: _receiveCopies ? '暂停接收远端复制的文本' : '接收远端复制的文本',
                   onPressed: () =>
                       setState(() => _receiveCopies = !_receiveCopies),
                   icon: Icon(

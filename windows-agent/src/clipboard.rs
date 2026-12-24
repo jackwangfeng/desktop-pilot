@@ -103,6 +103,17 @@ fn check(text: &str) -> Result<()> {
     Ok(())
 }
 
+impl pilot_core::direct::CopySource for SystemClipboard {
+    fn sequence(&self) -> Option<u32> {
+        let seq = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        (seq != 0).then_some(seq)
+    }
+
+    fn read_copy(&self) -> Result<String> {
+        self.read()
+    }
+}
+
 impl Clipboard for SystemClipboard {
     fn read(&self) -> Result<String> {
         let _open = Open::acquire()?;
@@ -180,8 +191,15 @@ mod tests {
     #[test]
     #[ignore = "replaces the system clipboard, run only on an isolated test desktop"]
     fn isolated_clipboard_roundtrip() {
+        use pilot_core::direct::CopySource;
+        SystemClipboard.write("initial").unwrap();
+        let before = SystemClipboard.sequence().unwrap();
         let value = "DesktopPilot\r\n中文 😀";
         SystemClipboard.write(value).unwrap();
+        let after = SystemClipboard.sequence().unwrap();
+        assert_ne!(before, after);
+        assert_eq!(SystemClipboard.read_copy().unwrap(), value);
+        assert_eq!(SystemClipboard.sequence(), Some(after));
         assert_eq!(SystemClipboard.read().unwrap(), value);
         assert!(
             SystemClipboard

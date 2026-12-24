@@ -327,7 +327,7 @@ void main() {
   );
 
   testWidgets(
-    'Windows sends Ctrl+C and Meta+C and receives new Mac copies',
+    'Native viewers receive new remote copies only with a live grant',
     (tester) async {
       final feed = _Feed()
         ..desktop = true
@@ -372,18 +372,22 @@ void main() {
       feed.copied = '中文🙂';
       await tick();
       expect(writes, ['中文🙂']);
-      await tester.tap(find.byTooltip('暂停接收 Mac 复制的文本'));
+      await tester.tap(find.byTooltip('暂停接收远端复制的文本'));
       feed.copied = 'paused';
       await tick();
       expect(feed.following, isFalse);
-      await tester.tap(find.byTooltip('接收 Mac 复制的文本'));
+      await tester.tap(find.byTooltip('接收远端复制的文本'));
       feed.control = false;
       feed.copied = 'read-only';
       await tick();
       expect(writes, ['中文🙂']);
       await tester.pumpWidget(const SizedBox.shrink());
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    variant: TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+    }),
   );
   testWidgets(
     'Focus restores control only for the same authorized view',

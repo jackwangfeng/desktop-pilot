@@ -208,14 +208,27 @@ pub extern "C" fn host_relay_status() -> i32 {
 /// This optional grant belongs to one writable LAN desktop invitation.
 #[unsafe(no_mangle)]
 pub extern "C" fn host_clipboard() -> *mut c_char {
+    grant_clipboard(false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn host_copy_out() -> *mut c_char {
+    grant_clipboard(true)
+}
+
+fn grant_clipboard(copies_only: bool) -> *mut c_char {
     exported(|| {
         let mut slot = HOST.lock().unwrap_or_else(|p| p.into_inner());
         let active = slot
             .as_mut()
-            .filter(|s| s.display.is_some() && s.write)
+            .filter(|s| !s.ai && s.display.is_some() && s.write)
             .ok_or("read_only")?;
         let direct = active.direct.as_mut().ok_or("not_sharing")?;
-        direct.enable_clipboard(Arc::new(clipboard::SystemClipboard));
+        if copies_only {
+            direct.enable_copy_out(Arc::new(clipboard::SystemClipboard));
+        } else {
+            direct.enable_clipboard(Arc::new(clipboard::SystemClipboard));
+        }
         Ok(json!({"ok":true}))
     })
 }

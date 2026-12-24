@@ -289,8 +289,12 @@ impl Grant {
                     && map.len() == 2
                     && event["text"].as_str().is_some_and(clipboard::safe)
             }
-            Some("pasteText") => self.desktop && self.paste_text && map.len() == 2
-                && event["text"].as_str().is_some_and(clipboard::safe),
+            Some("pasteText") => {
+                self.desktop
+                    && self.paste_text
+                    && map.len() == 2
+                    && event["text"].as_str().is_some_and(clipboard::safe)
+            }
             Some("switchIme") => self.desktop && self.ime && map.len() == 1,
             Some("physical") => {
                 self.desktop
@@ -396,7 +400,7 @@ mod ai;
 mod clipboard;
 mod identity;
 pub(crate) mod settings;
-pub use clipboard::Clipboard;
+pub use clipboard::{Clipboard, CopySource};
 mod audio;
 pub use audio::AudioSink;
 
@@ -433,6 +437,7 @@ struct Hub {
     token: String,
     ai: Option<ai::Invitation>,
     clipboard: std::sync::OnceLock<Arc<dyn Clipboard>>,
+    copies: std::sync::OnceLock<Arc<dyn CopySource>>,
     audio: AudioSink,
     source: Source,
     secret: [u8; 32],
@@ -562,6 +567,7 @@ impl Hub {
         let mut _permit = None;
         let mut audio = None;
         let mut grant = None;
+        let mut copies = clipboard::Watch::default();
         let protocol = reader.tls().conn.alpn_protocol();
         let h264 = cfg!(target_os = "macos") && protocol == Some(b"pilot-avc1");
         let avc2 = cfg!(target_os = "macos") && protocol == Some(b"pilot-avc2");
@@ -701,7 +707,7 @@ impl Hub {
                 {
                     req["nativeController"] = Value::Bool(true);
                 }
-                if follow {
+                if follow && self.copies.get().is_none() {
                     req["follow"] = Value::Bool(true);
                 }
                 #[cfg(any(target_os = "macos", windows))]
@@ -736,13 +742,25 @@ impl Hub {
                 Ok(mut value) => {
                     if !self.viewers.lock().unwrap().controls(&peer) {
                         for k in [
-                            "control", "instant", "ime", "pasteText", "cursor", "inputOk", "copied", "copyOut",
+                            "control",
+                            "instant",
+                            "ime",
+                            "pasteText",
+                            "cursor",
+                            "inputOk",
+                            "copied",
+                            "copyOut",
                         ] {
                             value.as_object_mut().unwrap().remove(k);
                         }
                     }
                     // Confirm the desktop is still controllable before touching the clipboard.
                     clipboard::apply(self.clipboard.get().map(Arc::as_ref), clip, &mut value);
+                    if let Some(source) = self.copies.get()
+                        && matches!(reader, Transport::Native(_))
+                    {
+                        copies.poll(source.as_ref(), follow, clip.is_some(), &mut value);
+                    }
                     audio.as_ref().unwrap().attach(&mut value, sound);
                     quality_base = value
                         .get("displayModes")
@@ -922,7 +940,11 @@ impl Direct {
             Some(ai::Invitation::new(writable)),
         )
     }
-    pub fn start_ai_desktop(endpoint: &str, bind: &str, writable: bool) -> Result<Self, &'static str> {
+    pub fn start_ai_desktop(
+        endpoint: &str,
+        bind: &str,
+        writable: bool,
+    ) -> Result<Self, &'static str> {
         if !addresses().iter().any(|ip| ip == bind) {
             return Err("invalid_bind");
         }
@@ -1031,6 +1053,7 @@ impl Direct {
             token,
             ai,
             clipboard: std::sync::OnceLock::new(),
+            copies: std::sync::OnceLock::new(),
             audio: AudioSink::default(),
             source,
             secret,
@@ -1055,6 +1078,9 @@ impl Direct {
             #[cfg(test)]
             cert,
         })
+    }
+    pub fn enable_copy_out(&self, source: Arc<dyn CopySource>) {
+        let _ = self.hub.copies.set(source);
     }
     pub fn enable_clipboard(&self, clipboard: Arc<dyn Clipboard>) {
         let _ = self.hub.clipboard.set(clipboard);
@@ -2013,6 +2039,73 @@ mod tests {
     }
 
     #[test]
+    fn auto_copy_only_after_opt_in_and_never_to_capture() {
+        struct Fake(Mutex<(u32, &'static str)>);
+        impl CopySource for Fake {
+            fn sequence(&self) -> Option<u32> {
+                Some(self.0.lock().unwrap().0)
+            }
+            fn read_copy(&self) -> Result<String, &'static str> {
+                Ok(self.0.lock().unwrap().1.into())
+            }
+        }
+        let source = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint = format!(
+            "pilot://{}#{}",
+            source.local_addr().unwrap(),
+            "a".repeat(64)
+        );
+        let upstream = thread::spawn(move || {
+            let (socket, _) = source.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            let mut reader = BufReader::new(socket);
+            for seq in 1..=8 {
+                let req: Value = serde_json::from_slice(&line(&mut reader, 1024).unwrap()).unwrap();
+                assert!(req.get("follow").is_none());
+                let reply = json!({"ok":true,"desktop":true,"control":seq<8,"video":{"kind":"same","size":[1280,800],"seq":seq}});
+                writeln!(reader.get_mut(), "{reply}").unwrap();
+            }
+        });
+        let direct =
+            Direct::start_on(Source::parse(&endpoint).unwrap(), Ipv4Addr::LOCALHOST).unwrap();
+        let (addr, fragment) = direct
+            .uri()
+            .strip_prefix("pilot+tls://")
+            .unwrap()
+            .split_once('#')
+            .unwrap();
+        let token = fragment.split_once('.').unwrap().1;
+        let board = Arc::new(Fake(Mutex::new((1, "prior"))));
+        direct.enable_copy_out(board.clone());
+        let mut viewer = client(&direct, addr);
+        let mut call = |seq: u64, follow: bool| {
+            let mut req = json!({"op":"live","token":token,"base":(seq>0).then_some(seq)});
+            if follow {
+                req["follow"] = true.into();
+            }
+            let r = exchange(&mut viewer, req);
+            assert!(r["clipboard"].is_null());
+            assert_eq!(r["copyOut"] == true, seq < 7);
+            r["copied"].clone()
+        };
+        assert!(call(0, false).is_null());
+        assert!(call(1, true).is_null());
+        *board.0.lock().unwrap() = (2, "跨平台🙂");
+        assert_eq!(call(2, true), "跨平台🙂");
+        assert!(call(3, true).is_null());
+        *board.0.lock().unwrap() = (3, "pilot+ai://example");
+        assert!(call(4, true).is_null());
+        *board.0.lock().unwrap() = (4, "paused");
+        assert!(call(5, false).is_null());
+        assert!(call(6, true).is_null());
+        *board.0.lock().unwrap() = (5, "revoked");
+        assert!(call(7, true).is_null());
+        upstream.join().unwrap();
+    }
+
+    #[test]
     fn clipboard_roundtrip_never_reaches_capture_or_survives_revocation() {
         #[derive(Default)]
         struct Fake(Mutex<String>);
@@ -2332,10 +2425,10 @@ mod tests {
         for text in ["", "pilot+tls://private", &"a".repeat(2049)] {
             assert!(!grant.accepts(&json!({"kind":"pasteText","text":text})));
         }
-        for key in ["desktop","pasteText","control"] {
-            msg[key]=json!(false);
-            assert!(!Grant::advertised(&msg).is_some_and(|g|g.accepts(&event)));
-            msg[key]=json!(true);
+        for key in ["desktop", "pasteText", "control"] {
+            msg[key] = json!(false);
+            assert!(!Grant::advertised(&msg).is_some_and(|g| g.accepts(&event)));
+            msg[key] = json!(true);
         }
     }
 
