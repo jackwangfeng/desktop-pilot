@@ -14,9 +14,15 @@
 
 [模型接入与任务执行](docs/pilot-agent.md) · [实时视觉决策](docs/live-vision.md) · [切换视觉模型与技能回放](docs/visual-router.md) · [本地长期记忆与复测](docs/task-memory.md) · [自动学习与回放](docs/pilot-agent.md#自动学习与回放) · [视觉决策实验](docs/vision-compare.md) · [可选聊天技能](skills/wxgw-chat/SKILL.md)
 
+## 在其他 Agent 中使用
+
+[DesktopPilot Skill](skills/desktop-pilot/SKILL.md) 提供本机窗口、远程 AI 邀请、MCP、视觉决策、技能回放与记忆的操作说明。将 `skills/desktop-pilot` 整个目录复制到 Codex 的 `~/.agents/skills/` 或 Claude Code 的 `~/.claude/skills/`，重新打开会话。另行安装完整的 0.18.0 桌面包。可设置 `DESKTOP_PILOT_BIN` 指向包含四个 pilot 工具的绝对目录。Windows 可直接使用随技能提供的 PowerShell 启动器。
+
+在新会话中试用「用 DesktopPilot 检查本机能力，只读，不截屏」。安装 Skill 不会自动授权远程控制或启用记忆。
+
 ## 连接第一台电脑
 
-1. 在 Windows 或 Mac 上打开「共享本机」，选好显示器或窗口。第一次建议只读。Mac 共享屏幕需要录屏权限，控制还需辅助功能权限。预览版使用临时签名，升级后可能需重新授权。
+1. 在 Windows 或 Mac 上打开「共享本机」，选好显示器或窗口。第一次建议只读。Mac 共享屏幕需要录屏权限，控制还需辅助功能权限。Mac 版使用开发签名，未公证，升级后可能需重新授权。
 2. 在同一局域网的另一台电脑输入共享端首页显示的完整地址。使用 TCP 21118 时可只输入 IP。核对安全码后输入临时密码。0.15.32 查看器收到控制授权后会自动启用键鼠，仅需查看时点「退出控制」。浏览器请使用共享端生成的完整浏览器邀请，详见[直连与浏览器控制](docs/direct.md)。
 3. 操作结束后，在共享端点「停止共享」。**关闭主窗口会保留本机共享。** 只将邀请交给可信的人，切勿把邀请、密码或私人屏幕截图贴到公开 Issue。
 
