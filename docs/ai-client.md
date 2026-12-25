@@ -1,6 +1,119 @@
-# AI 窗口客户端
+# AI 窗口与桌面客户端
 
 在仓库根目录运行 `cargo build --locked --release -p pilot-web --bins`，得到原生的 `pilot-cli` 和 `pilot-mcp`。Windows、macOS 和 Linux 可以用局域网邀请。Unix 系统也可继续用本地套接字，例如 `target/release/pilot-cli /path/to/controls.sock session`。
+
+## 用共享密码连接 AI
+
+从 0.18.5 起，Windows 和 Mac 共享端接受固定密码或临时密码。CLI、MCP 和 Agent 也要升级。原有共享开启后，持有密码的 AI 能读取共享窗口的画面、控件名称、类型、位置和状态，画面可能含敏感内容。只读共享不能写入。开启控制后 AI 可填写文本和点击按钮，包括提交表单。单窗口共享仍限定在该窗口。默认窗口模式访问桌面共享时只列出完整落在所选显示器内、符合 AI 筛选条件的窗口，目前最大为 1600×1200。普通查看邀请和浏览器链接不能用来登录 AI。
+
+1. 运行 `pilot-cli --fingerprint 192.168.0.12:21118`。省略端口默认用 21118，也可传九位设备 ID。这个命令不发送密码。用可信渠道将指纹前 16 位与共享端首页的四组安全码核对，核对后保存完整 64 位指纹。指纹变化时重新核对。
+2. 启动 `pilot-cli --password-stdin session` 或 `pilot-mcp --password-stdin`。父进程通过管道把一行 JSON 写入 stdin，字段为 `address`、`fingerprint` 和 `password`。密码从凭据库或隐藏输入获取，避免出现在命令行、聊天和日志中。
+3. 桌面共享先发 `{"op":"list_windows"}`，再用本次返回的编号发 `{"op":"select_window","xid":1}`。单窗口共享直接观察。也可在桌面登录 JSON 加 `window_title`，仅在标题完全相同且唯一时选中。使用 `pilot-agent TASK.json MODEL.json --password-stdin` 操作桌面共享时要带该字段，写入仍需任务授权和 `--write`。
+
+下面的 Python 示例只列窗口。输入的指纹必须经过独立核对。
+
+```python
+import getpass, json, subprocess
+login = dict(address=input("IP 或 ID "), fingerprint=input("已核对的完整指纹 "),
+             password=getpass.getpass("共享密码 "))
+subprocess.run(["pilot-cli", "--password-stdin", "list_windows"],
+               input=json.dumps(login, ensure_ascii=False) + "\n",
+               encoding="utf-8", check=True)
+```
+
+窗口 AI 会话最长 15 分钟，空闲 120 秒后需重连。临时密码与查看器共用一次登录机会。已有查看者时返回 `busy`，需要其他查看端断开查看。密码会话的 `handoff` 只结束当前连接，原本的共享和固定密码保持有效。要撤销全部连接，使用共享端的「停止共享」。旧版共享端不支持此协议，客户端不会自动改用鼠标键盘操作。
+
+## 远程整桌面操作
+
+当任务需要使用任务栏、开始菜单、画布或跨窗口拖动时，可以从空桌面开始。此模式直接使用原生查看器的共享密码、TLS 指纹和桌面控制授权，要求共享端共享整个显示器。**整屏可能包含私密信息，窗口筛选和密码框遮挡不适用于整屏**。需事先确认整屏授权。共享端沿用原生查看器权限，没有独立的 AI 整屏开关。单窗口共享、AI 邀请和普通窗口会话不能切换到此模式。
+
+先用上文的 `--fingerprint` 核对完整指纹。以下命令任选一条。第一行仍由父进程通过 stdin 传入 address、fingerprint、password 三个字段，禁止附带 window_title。CLI 从第二行开始逐行交换 JSON，MCP 从第二行开始正常初始化。临时密码只可登录一次。
+
+```sh
+pilot-cli --password-stdin --desktop session
+pilot-cli --password-stdin --desktop --write session
+pilot-mcp --password-stdin --desktop
+pilot-mcp --password-stdin --desktop --write
+```
+
+登录成功没有独立的回执。请在同一管道写完登录行并发送第一条观察请求，再读取回复。login_stdin_empty、login_json_invalid、login_fingerprint_invalid 和 login_password_field_invalid 均发生在客户端建立连接前。login_response_invalid 表示返回格式异常。服务端拒绝认证时返回 unauthorized。旧版 invalid password login 不能证明密码错误。
+
+只读为默认设置。操作需要 `--write` 和最近观察返回的 `writable:true`。原生查看器有接入顺序，已有控制者时可能只能查看。窗口工具和整屏工具分开启动，不会在窗口列表为空或权限被拒后自动切换。
+
+推荐先用引导模式。CLI 每行发一条 JSON，MCP 使用同名的 desktop_ 工具，参数中省去 op。只读会话只能观察和管理连接。
+
+| 任务 | CLI 请求 | MCP 工具与 arguments |
+| --- | --- | --- |
+| 看桌面 | `{"op":"look"}` | `desktop_look`，`{}` |
+| 激活控件 | `{"op":"act","view":"V","action":"invoke","id":"c10"}` | `desktop_act`，`{"view":"V","action":"invoke","id":"c10"}` |
+| 设置文本 | `{"op":"act","view":"V","action":"set_text","id":"c16","value":"示例"}` | `desktop_act`，`{"view":"V","action":"set_text","id":"c16","value":"示例"}` |
+| 打开 Mac 文本编辑 | `{"op":"act","view":"V","action":"open_app","app":"textedit"}` | `desktop_act`，`{"view":"V","action":"open_app","app":"textedit"}` |
+| 打开 PowerShell | `{"op":"act","view":"V","action":"open_app","app":"powershell"}` | `desktop_act`，`{"view":"V","action":"open_app","app":"powershell"}` |
+| 等待前台窗口 | `{"op":"wait_window","app":"powershell"}` | `desktop_wait_window`，`{"app":"powershell"}` |
+| 点击 | `{"op":"act","view":"V","action":"click","x":240,"y":160}` | `desktop_act`，`{"view":"V","action":"click","x":240,"y":160}` |
+| 向焦点输入 | `{"op":"act","view":"V","action":"type_text","text":"示例"}` | `desktop_act`，`{"view":"V","action":"type_text","text":"示例"}` |
+| 断开 | `{"op":"handoff"}` | `desktop_handoff`，`{}` |
+
+**前台控件优先。** 新版共享端与客户端在原生局域网整屏控制会话中协商此能力。look 和 act 会返回 mode。若为 controls，按 name、role、checked、enabled 和 actions 核对目标，使用当前 view 与当前 controls 中的 id。控件 rect 是窗口内的位置，能区分同名按钮所在行，不能直接用作桌面点击坐标。set_text 接受 1 至 256 个非控制字符，不能用于密码。结果可能不回显文字，须检查业务回执。
+
+仅对已获控制权的前台窗口尝试读取控件。旧版本、系统服务受限桌面、缺少可用控件或不符合窗口范围时使用 visual。此时检查图片后再决定操作。目标没有对应控件时也可查看画面。不因控件失败就自动点击。工具会在派发前刷新授权并检查焦点、控件和图像。stale_controls 或 stale_image 表示本次未派发，先核对新观察。outcome_unknown 时停止，不能重试。
+
+Mac 直连整屏控制返回 platform=macos 时，open_app、focus_window 和 wait_window 使用 apps 列出的 terminal、textedit、finder、safari 或 calculator。CLI 和 MCP 都用相同的 app 参数。hotkey n 发送 Command+N，hotkey space 发送 Command+空格。type_and_enter 需要可验证的窗口和输入焦点，字符限制同 Windows。
+
+Windows 直连整屏控制支持以下操作时，回复会列出 apps。仅在共享程序与交互桌面外壳登录会话和提升状态相同时提供，系统服务的受限桌面不提供。open_app 只允许 powershell、notepad、explorer，不接受路径、命令或额外参数。focus_window 用 app 选择已有的可见窗口。win_r 只发送 Win+R。type_and_enter 要求确认焦点和提交授权，使用 text 参数，最多七段 32 字节单行文字，再按回车。打开、切换和 Win+R 不依赖坐标，仍需校验视图、权限、尺寸和焦点。
+
+引导模式的 open_app 与 focus_window 会自动等待前台匹配。wait_window 仅观察，默认 4000 毫秒，可用 timeout_ms 指定 1 至 8000 毫秒。Mac 根据前台应用的 bundle ID 和共享屏上的聚焦窗口判断匹配，Windows 根据窗口类和标题推断。foreground_app 和 window_matched 不能证明输入框已就绪或命令已执行。即使 dispatched 为真也要看返回图片。未确认时优先继续观察，不重复启动。
+
+每步先检查图片，把 V 换成最新回复的 view。CLI 的图片在 png_base64 中，MCP 将图片放在 content 中，view 在 structuredContent 中。act 使用同名底层输入动作的参数，省略 frame。它会重新读取画面，核对权限、尺寸和像素。返回 guard 为 target-v1 时，鼠标目标及拖动矩形向外 96 像素内必须一致，其他区域最多允许全屏 0.2% 且不超过 4096 个像素改变。权限、尺寸或已知焦点变化会阻止本次操作。引导模式的 keyboard_guard 为 focus_rect 时，Mac 共享端检查前台进程、窗口和辅助功能焦点，区域为窗口可见范围。Windows 共享端提供焦点变化计数和聚焦控件的可见客户区范围。键盘操作只比较同一焦点和位置内的像素，允许窄竖线或下划线光标闪烁。焦点、位置或权限变化时停止。full_screen 表示缺少区域信息，回退为全屏校验。focus_tracking 为 false 时要求画面完全一致。遇到轻微变化时最多再读 4 次，不重发输入。系统焦点不能区分所有网页控件，仍需确认输入目标。操作后自动返回下一张图和新 view。原始 frame 仍然只有 15 秒有效期。不要混用两种模式。
+
+看到 dispatched:true 要核对图中结果。view_invalidated、view_mismatch 或 screen_changed 表示未派发，检查新图后重新决策。重连后复核画面和权限。收到 outcome_unknown 或派发后缺少图片时，先检查实际结果，禁止自动重试。
+
+也可以使用原始模式。先发 `{"op":"screenshot"}` 或 `{"op":"observe","image":true}` 得到 png_base64、width、height、seq 和一次性 frame。只需元数据时发 `{"op":"observe"}`。坐标从原图左上角 (0,0) 开始，不乘 DPI。下表每项输入操作都需带最新 frame，不能用 seq 替代。
+
+| CLI op | 参数和效果 |
+| --- | --- |
+| move、click | x、y 为整数。click 可指定 button 为 left 或 right，count 为 1 或 2 |
+| right_click、double_click | x、y，分别表示右键单击、左键双击 |
+| drag | x、y、toX、toY。起点和终点都要在图内 |
+| scroll | x、y、dy。dy 为 −600 至 600 的非零整数，正数向下 |
+| type_text | text 为单行可打印文字，按 UTF-8 字符边界分成最多 8 段，每段最多 32 字节，一次提交。不自动按回车 |
+| paste_text | 仅 paste_text 为真时可用。替换远端剪贴板并粘贴 text，最多 2048 字节，JSON 编码后最多 3500 字节 |
+| key | key 可选 enter、backspace、delete、tab、left、right、up、down、escape |
+| hotkey | key 可选 a、c、v、x、z、s、f、w、t、l、space、tab。Windows 使用 Ctrl，tab 使用 Alt。Mac 使用 Command |
+| physical | 需要 ime。usage 为 USB 键盘用法编号 4–49、51–56、75、78 或 84–99，shift 为布尔值 |
+| switch_ime、toggle_ime | 分别需要 ime、win_ime，切换输入法或 Windows 中英文状态 |
+
+例如，确认目标后提交 `{"op":"click","frame":"本次返回的帧","x":240,"y":160}`。一次尝试就消耗 frame，有效期 15 秒。超过 1.5 秒会先复查权限、尺寸和整屏摘要。出现 screen_changed 或 expired_frame 时重新观察并核实位置。dispatched 表示收到输入回执。若写入后连接中断或回执不明，返回 outcome_unknown 并结束会话。重新连接后先检查实际结果，避免重复提交。
+
+`{"op":"wait_change","region":[200,100,320,240],"min_pixels":20,"timeout_ms":2000}` 与动作前最近一次观察的画面比较。region 可省略或指定 left、right、top、bottom，超时范围 1–5000 毫秒。像素变化不能证明业务成功，需重新截图验证。release 清除操作凭据和比较基线。handoff 或 quit 断开当前连接并保留共享。整桌面模式的连接行为见下节。
+
+原始模式下 MCP 使用 `desktop_observe`、`desktop_screenshot`、`desktop_wait_change`、`desktop_release`、`desktop_handoff` 和表中带 `desktop_` 前缀的操作。右键与双击可以用 `desktop_right_click` 和 `desktop_double_click`，也可使用 `desktop_click` 的 button 和 count 参数。截图以 PNG image 内容块返回，frame 在 structuredContent 中。只读启动时不公布输入工具。
+
+### 只读原因和释放控制权
+
+双方协商支持 desktopSeat 时，已认证的整桌面端在首帧声明 observe、task 或 resume。只读观察不参与控制权排队。新 --write 任务可替换旧 AI 写入者。原生查看端和未声明身份的旧版客户端优先。共享端必须已允许控制。接管与正在执行的输入串行化，旧帧不能继续写入。降级的连接返回 handed_off，保持只读，禁止自动重发任务。断线恢复仅在没有控制者时申请。每台共享端仍有四个查看连接的上限。此机制不改变单窗口授权。
+
+整屏观察回复包含 `control_status`。可操作时为 `granted`，只读时另有 `control_hint`。启动时没有 --write 会返回 `not_requested`，在旧版共享端只读也可能排在首位。需要控制且用户已授权时先退出旧连接，再用 --write 启动。`other_viewer` 表示共享端确认更早的连接占用控制权。`not_granted` 表示已带 --write 但原因未确认，需检查权限和旧连接。旧版共享端不报告占用标记。
+
+只释放自己确认闲置的连接。旧连接用 CLI handoff、MCP desktop_handoff 或引导模式 quit，确认 `disconnected:true`。保留当前已带 --write 的连接，用 look 或 desktop_look 重新核对权限和画面。不要重试密码或抢占控制。
+
+### 保活和自动重连
+
+新版整桌面 CLI 和 MCP 在首次观察后每 5 秒请求一帧静音画面。收到保活帧时不会输出额外的 JSON 或替换等待变化的比较基线。保活期间仍会有屏幕传输。画面变化或授权收紧可能使操作帧提前失效。release 可停止后台采集，后续观察重新打开查看连接。连续 15 分钟没有成功的前台命令会释放会话并返回 session_expired。持续工作的整桌面会话可超过 15 分钟。窗口模式和邀请原有时限不变。
+
+网络中断后，下一次 screenshot 或 observe 使用当前查看令牌重新建立 TLS 连接，核对同一证书并获取完整帧。遇到临时网络错误时最多再试 4 次，间隔分别为 250、500、1000 和 2000 毫秒。超过 12 秒不再安排新的重试，已发起的网络操作仍受读写超时限制。成功恢复会返回 reconnected，原先的 frame、seq 和比较基线不能跨连接使用。收到 connection_lost 时可以再次观察。共享端重启、证书变化或令牌失效时需要重新核实并登录。客户端不会缓存登录密码或重放输入。outcome_unknown 需要先核对操作是否已经发生。
+
+Linux 和 macOS 支持用 `--via` 指定已建立信任、可非交互登录的 SSH 别名。先核对跳板机主机密钥，再使用以下第一条命令检查 DesktopPilot 安全码。登录行的 address 填实际目标内网 IP 和端口。CLI 和 MCP 任选其一。只读去掉 --write。
+
+```sh
+pilot-cli --via jump --fingerprint 192.168.0.12:21118
+pilot-cli --via jump --password-stdin --desktop --write session
+pilot-mcp --via jump --password-stdin --desktop --write
+```
+
+每条查看连接独立使用 OpenSSH 的标准输入输出转发，不监听额外本地端口。重连沿用同一跳板，失败时不会改为直连。Windows 控制端仍可使用外部 SSH 本地端口转发。
+
+可用 `cargo test --release --locked -p pilot-web --test ai_multi desktop_one_hour -- --ignored --nocapture` 进行一小时回环测试。该测试只传输合成画面，首次观察后模拟断线，每 30 秒观察并检查帧序号。
 
 ## 本机执行器
 
@@ -209,7 +322,7 @@ set -eu
 
 ## 一份邀请跨应用工作
 
-从 0.17 起，共享者可以为单独的一份 AI 邀请扩展窗口范围。此选择默认关闭。窗口范围与「允许 AI 操作」分别授权，普通远控密码和浏览器邀请不能开通 AI。有效期仍为 15 分钟，限一个在线客户端。
+从 0.17 起，共享者可以为单独的一份 AI 邀请扩展窗口范围。此选择默认关闭。窗口范围与「允许 AI 操作」分别授权，浏览器邀请不能开通 AI，密码登录的范围由共享设置决定。有效期仍为 15 分钟，限一个在线客户端。
 
 - Windows 选择「共享本机 → 窗口 → 局域网直连 → 创建 AI 专用邀请」，再勾选「扩展到桌面可见窗口（含新窗口）」。切换范围会清掉操作授权，请确认是否只读。
 - Mac 在共享窗口面板选择一个应用窗口，开启直连与 AI 邀请，在确认对话框中选择扩展范围并再次确认。

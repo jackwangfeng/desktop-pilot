@@ -46,7 +46,7 @@ pub(super) struct Access {
     pub(super) fixed: Option<settings::Verifier>,
     failures: usize,
     last_failure: Option<Instant>,
-    id: u32,
+    pub(super) id: u32,
     slots: [Slot; MAX_VIEWERS],
 }
 #[derive(Default)]
@@ -276,6 +276,8 @@ impl Hub {
             upstream: Mutex::new(None),
             since: Instant::now(),
             authenticated: AtomicBool::new(false),
+            live: AtomicBool::new(false),
+            interrupted: AtomicBool::new(false),
         });
         {
             let mut a = self.access.lock().unwrap();

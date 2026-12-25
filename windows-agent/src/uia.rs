@@ -1,4 +1,5 @@
 //! UI Automation adapter for one pinned top-level HWND, on the session's MTA thread.
+mod flat;
 use serde_json::{Value, json};
 use std::{collections::HashMap, fmt::Write};
 use windows::{

@@ -15,6 +15,7 @@ class ShareSettings extends StatefulWidget {
     super.key,
     required this.port,
     this.autoPort = true,
+    this.passwordOnly = false,
     required this.fixed,
     this.active = false,
     this.liveCopyIp,
@@ -23,7 +24,7 @@ class ShareSettings extends StatefulWidget {
     this.save = saveShareSettings,
   });
   final int port;
-  final bool autoPort;
+  final bool autoPort, passwordOnly;
   final bool active;
   final String? liveCopyIp;
   final List<String> ips;
@@ -39,7 +40,7 @@ class _ShareSettingsState extends State<ShareSettings> {
   final password = TextEditingController();
   final repeat = TextEditingController();
   late bool autoPort = widget.autoPort;
-  late bool enabled = widget.fixed;
+  late bool enabled = widget.fixed || widget.passwordOnly;
   late bool auto = widget.startup != null;
   late bool control = widget.startup?['control'] == true;
   late bool lockControl = widget.startup?['lockControl'] == true;
@@ -79,7 +80,7 @@ class _ShareSettingsState extends State<ShareSettings> {
       setState(() => error = '两次输入的密码不一致。');
       return;
     }
-    if (auto && !widget.ips.contains(ip)) {
+    if (!widget.passwordOnly && auto && !widget.ips.contains(ip)) {
       setState(() => error = '请选择可用的局域网地址，或关闭自动共享。');
       return;
     }
@@ -91,7 +92,7 @@ class _ShareSettingsState extends State<ShareSettings> {
       final result = await widget.save({
         'port': number,
         'autoPort': autoPort,
-        if (auto || widget.startup != null)
+        if (!widget.passwordOnly && (auto || widget.startup != null))
           'startup': auto
               ? {
                   'ip': ip,
@@ -141,7 +142,10 @@ class _ShareSettingsState extends State<ShareSettings> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const PilotTitle(Icons.lock_outline, '密码与端口'),
+          PilotTitle(
+            Icons.lock_outline,
+            widget.passwordOnly ? '普通共享永久密码' : '密码与端口',
+          ),
           if (error != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -162,80 +166,87 @@ class _ShareSettingsState extends State<ShareSettings> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const PilotSection('局域网直连'),
-              SegmentedButton<bool>(
-                expandedInsets: EdgeInsets.zero,
-                showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(value: true, label: Text('自动选端口')),
-                  ButtonSegment(value: false, label: Text('指定端口')),
-                ],
-                selected: {autoPort},
-                onSelectionChanged: busy || widget.active
-                    ? null
-                    : (values) => setState(() {
-                        autoPort = values.single;
-                        if (autoPort) port.text = widget.port.toString();
-                        error = null;
-                      }),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: port,
-                style: const TextStyle(color: PilotColors.ink),
-                enabled: !busy && !widget.active && !autoPort,
-                keyboardType: TextInputType.number,
-                inputFormatters: [
-                  FilteringTextInputFormatter.digitsOnly,
-                  LengthLimitingTextInputFormatter(5),
-                ],
-                decoration: InputDecoration(
-                  labelText: autoPort && !widget.active ? '首选端口' : '直连端口',
-                  prefixIcon: const Icon(Icons.lan_outlined, size: 19),
-                  suffixIcon: autoPort
+              if (!widget.passwordOnly) ...[
+                const PilotSection('局域网直连'),
+                SegmentedButton<bool>(
+                  expandedInsets: EdgeInsets.zero,
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: true, label: Text('自动选端口')),
+                    ButtonSegment(value: false, label: Text('指定端口')),
+                  ],
+                  selected: {autoPort},
+                  onSelectionChanged: busy || widget.active
                       ? null
-                      : TextButton(
-                          onPressed: busy || widget.active
-                              ? null
-                              : () => port.text = '$defaultDirectPort',
-                          child: const Text('恢复默认'),
-                        ),
+                      : (values) => setState(() {
+                          autoPort = values.single;
+                          if (autoPort) port.text = widget.port.toString();
+                          error = null;
+                        }),
                 ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                style: pilotNote,
-                widget.active
-                    ? '共享中可修改密码，新密码对后续登录生效。修改端口请先停止共享。'
-                    : autoPort
-                    ? '端口被占用时自动更换并记住新端口。请复制首页的完整地址。'
-                    : '指定端口被占用时会提示。使用默认端口 $defaultDirectPort 时，对方只需输入本机 IP。',
-              ),
-              const Divider(height: 28),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('固定密码'),
-                value: enabled,
-                onChanged: busy
-                    ? null
-                    : (v) => setState(() {
-                        enabled = v;
-                        if (!v) {
-                          auto = false;
-                          control = false;
-                          copyOut = false;
-                          lockControl = false;
-                          relay = false;
-                        }
-                        password.clear();
-                        repeat.clear();
-                        error = null;
-                      }),
-              ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: port,
+                  style: const TextStyle(color: PilotColors.ink),
+                  enabled: !busy && !widget.active && !autoPort,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(5),
+                  ],
+                  decoration: InputDecoration(
+                    labelText: autoPort && !widget.active ? '首选端口' : '直连端口',
+                    prefixIcon: const Icon(Icons.lan_outlined, size: 19),
+                    suffixIcon: autoPort
+                        ? null
+                        : TextButton(
+                            onPressed: busy || widget.active
+                                ? null
+                                : () => port.text = '$defaultDirectPort',
+                            child: const Text('恢复默认'),
+                          ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  style: pilotNote,
+                  widget.active
+                      ? '共享中可修改密码，新密码对后续登录生效。修改端口请先停止共享。'
+                      : autoPort
+                      ? '端口被占用时自动更换并记住新端口。请复制首页的完整地址。'
+                      : '指定端口被占用时会提示。使用默认端口 $defaultDirectPort 时，对方只需输入本机 IP。',
+                ),
+                const Divider(height: 28),
+              ] else
+                const Text('用于普通共享直连和 ID 中继，不会更改常驻服务密码。', style: pilotNote),
+              if (!widget.passwordOnly || widget.fixed)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(widget.passwordOnly ? '启用永久密码' : '固定密码'),
+                  subtitle: const Text('临时密码和固定密码都允许 AI 读取共享窗口的控件。开启控制后也可操作。'),
+                  value: enabled,
+                  onChanged: busy
+                      ? null
+                      : (v) => setState(() {
+                          enabled = v;
+                          if (!v) {
+                            auto = false;
+                            control = false;
+                            copyOut = false;
+                            lockControl = false;
+                            relay = false;
+                          }
+                          password.clear();
+                          repeat.clear();
+                          error = null;
+                        }),
+                ),
               Text(
                 style: pilotNote,
                 enabled
-                    ? '每次开启普通局域网共享后，都能使用固定密码登录。临时密码仍可用。'
+                    ? (widget.passwordOnly
+                          ? '请使用 12 到 128 个字符，首尾不能有空格。'
+                          : '每次开启普通局域网共享后，都能使用固定密码登录。临时密码仍可用。')
                     : widget.fixed
                     ? '保存后将删除固定密码并关闭启动时自动共享。'
                     : '仅在主动共享时接受临时密码或邀请链接。',
@@ -246,6 +257,8 @@ class _ShareSettingsState extends State<ShareSettings> {
                   widget.fixed ? '新密码（留空保留原密码）' : '设置密码（至少 12 个字符）',
                 ),
                 _field(repeat, '确认密码'),
+              ],
+              if (enabled && !widget.passwordOnly) ...[
                 const Divider(height: 24),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -363,14 +376,22 @@ class HostAccess extends StatefulWidget {
     required this.info,
     required this.relay,
     required this.edit,
+    this.service,
     required this.issue,
+    this.managed = false,
+    this.invitationOnly = false,
+    this.servicePin,
+    this.serviceStatus,
   });
   final String address;
   final bool fixed, active;
   final Map<String, dynamic>? info;
   final int relay;
   final VoidCallback edit;
+  final VoidCallback? service;
   final ValueChanged<bool> issue;
+  final bool managed, invitationOnly;
+  final String? servicePin, serviceStatus;
   @override
   State<HostAccess> createState() => _HostAccessState();
 }
@@ -442,7 +463,32 @@ class _HostAccessState extends State<HostAccess> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!widget.active || info != null) ...[
+        if (widget.managed) ...[
+          const Text('局域网地址', style: hint),
+          Row(
+            children: [
+              _value(addr.isEmpty ? '—' : addr),
+              if (addr.isNotEmpty)
+                _action('复制地址', Icons.copy_outlined, () => _copy(addr)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(widget.serviceStatus ?? '正在查询常驻服务', style: hint),
+          if (widget.fixed)
+            const Text(
+              '固定密码已启用',
+              style: TextStyle(fontSize: 12, color: PilotColors.green),
+            ),
+          if (widget.servicePin case final String pin
+              when RegExp(r'^[0-9a-f]{64}$').hasMatch(pin)) ...[
+            const SizedBox(height: 8),
+            const Text('安全码 · 请与对方核对', style: hint),
+            SelectableText(
+              safetyCode(pin),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ],
+        ] else if (!widget.active || info != null) ...[
           const Text('局域网地址', style: hint),
           Row(
             children: [
@@ -523,14 +569,22 @@ class _HostAccessState extends State<HostAccess> {
           ],
         ] else
           const Text('当前共享仅支持邀请连接', style: hint),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            onPressed: widget.edit,
-            icon: const Icon(Icons.settings_outlined, size: 17),
-            label: const Text('密码与端口'),
+        if (!widget.invitationOnly)
+          Wrap(
+            children: [
+              TextButton.icon(
+                onPressed: widget.edit,
+                icon: const Icon(Icons.settings_outlined, size: 17),
+                label: Text(widget.managed ? '服务密码与端口' : '密码与端口'),
+              ),
+              if (widget.service != null)
+                TextButton.icon(
+                  onPressed: widget.service,
+                  icon: const Icon(Icons.dns_outlined, size: 17),
+                  label: const Text('常驻服务'),
+                ),
+            ],
           ),
-        ),
         const SizedBox(height: 8),
       ],
     );

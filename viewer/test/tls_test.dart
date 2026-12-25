@@ -7,6 +7,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pilot_viewer/client_native.dart';
 
 void main() {
+  test('only fixed desktop wait labels reach the UI', () {
+    for (final entry in {
+      'access': '无法访问',
+      'worker': '桌面进程',
+      'display': '显示器',
+      'capture': '采集失败',
+    }.entries) {
+      expect(connectionError(DesktopWait(entry.key)), contains(entry.value));
+    }
+    for (final reason in [
+      null,
+      'secret',
+      {'access': 'secret'},
+    ]) {
+      expect(
+        connectionError(DesktopWait(reason)),
+        connectionError(StateError('desktop_wait')),
+      );
+    }
+  });
   test('socket diagnostics separate refused, unreachable and timeouts', () {
     for (final code in [61, 111, 10061]) {
       expect(
@@ -113,6 +133,7 @@ void main() {
       final received = <Object>[];
       final lane = 'ef' * 32;
       bool advertise = false;
+      bool pause = false;
       SecureSocket? videoSocket;
       final requested = Completer<void>();
       final sockets = <SecureSocket>[];
@@ -132,6 +153,12 @@ void main() {
               .listen(
                 (line) {
                   received.add(jsonDecode(line));
+                  if (pause) {
+                    socket.writeln(
+                      '{"ok":false,"error":"desktop_paused","resume":true,"reason":"capture"}',
+                    );
+                    return;
+                  }
                   if (advertise) {
                     final req = received.last as Map;
                     if (req['op'] == 'input') {
@@ -249,10 +276,32 @@ void main() {
           });
         }
         expect(sockets.length, 6);
-        videoSocket!.writeln('{"ok":false,"error":"unavailable"}');
+        final originalSocket = videoSocket;
+        videoSocket!.writeln(
+          '{"ok":false,"error":"desktop_paused","resume":true}',
+        );
         await pending;
+        dual.reset();
         expect(dual.independentInput, isFalse);
         await expectLater(dual.sendInput(first.seq, events), throwsStateError);
+        pause = true;
+        await expectLater(
+          dual.read(null),
+          throwsA(
+            isA<DesktopWait>()
+                .having((e) => e.message, 'message', 'desktop_wait')
+                .having(connectionError, 'hint', contains('采集失败')),
+          ),
+        );
+        dual.reset();
+        pause = false;
+        final restored = await dual.read(null);
+        (await restored.image!).dispose();
+        expect(videoSocket, same(originalSocket));
+        expect(restored.kind, 'full');
+        expect(received.last, {'op': 'live', 'base': null, 'token': token});
+        expect(sockets.length, 6);
+        expect(dual.independentInput, isTrue);
       }
     },
     skip: Platform.isLinux

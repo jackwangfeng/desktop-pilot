@@ -68,6 +68,13 @@ final class PilotCore {
     clearSurface()
   }
 
+  // A mismatch can only prompt another read. Rust still requires an exact
+  // pixel digest and the same one-use frame before authorizing an action.
+  func differsFromCachedImage(_ image: CGImage) throws -> Bool {
+    guard let cachedRGB else { return false }
+    return try Self.rgb(image) != cachedRGB
+  }
+
   func process(_ image: CGImage, _ payload: [String: Any], reuseSurface: Bool = false) throws -> [String: Any] {
     guard let handle else { throw Failure.invalidResponse }
     var input = payload

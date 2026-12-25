@@ -259,7 +259,8 @@ mod input_tests {
 
     #[test]
     fn callback_preserves_generation_and_releases_once() {
-        static CALLS: Mutex<Vec<(u64, u32, u32, Option<String>)>> = Mutex::new(Vec::new());
+        type Call = (u64, u32, u32, Option<String>);
+        static CALLS: Mutex<Vec<Call>> = Mutex::new(Vec::new());
         extern "C" fn collect(g: u64, w: u32, h: u32, p: *const c_char) -> i32 {
             // SAFETY: PlatformInput owns the payload until this callback returns.
             let data =

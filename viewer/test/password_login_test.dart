@@ -9,6 +9,9 @@ import 'package:pilot_viewer/main.dart';
 import 'package:pilot_viewer/password_login.dart';
 
 void main() {
+  test('A paused desktop is distinct from a rejected login', () {
+    expect(connectionError(StateError('desktop_paused')), contains('等待用户登录'));
+  });
   test('Local login targets and ID links are disjoint and bounded', () {
     expect(loginTarget('123 456 789'), '123456789');
     expect(loginTarget('192.168.1.12:55000'), '192.168.1.12:55000');

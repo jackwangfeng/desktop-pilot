@@ -10,6 +10,9 @@ pub(super) struct Region {
     h: usize,
 }
 impl Region {
+    pub(super) fn valid_minimum(self, n: u64) -> bool {
+        (1..=(self.w * self.h) as u64).contains(&n)
+    }
     pub(super) fn parse(v: Option<&Value>, width: usize, height: usize) -> Option<Self> {
         let [x, y, w, h] = match v {
             None => [0, 0, width, height],
@@ -39,7 +42,7 @@ impl Region {
             && (self.x as i128..(self.x + self.w) as i128).contains(&cx)
             && (self.y as i128..(self.y + self.h) as i128).contains(&cy)
     }
-    fn changes(&self, a: &[u8], b: &[u8], width: usize) -> (usize, Option<[usize; 4]>) {
+    pub(super) fn changes(&self, a: &[u8], b: &[u8], width: usize) -> (usize, Option<[usize; 4]>) {
         let (mut count, mut left, mut top, mut right, mut bottom) =
             (0, usize::MAX, usize::MAX, 0, 0);
         for y in self.y..self.y + self.h {
@@ -83,8 +86,7 @@ impl Agent {
         let (Some(ms @ 1..=5000), Some(min)) = (timeout, minimum) else {
             return Ok(json!({"ok":false,"error":"invalid_query"}));
         };
-        if min == 0
-            || min > (rect.w * rect.h) as u64
+        if !rect.valid_minimum(min)
             || args.as_object().is_none_or(|map| {
                 map.keys()
                     .any(|k| !matches!(k.as_str(), "timeout_ms" | "region" | "min_pixels"))

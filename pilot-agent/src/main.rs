@@ -1,3 +1,4 @@
+mod task_mcp;
 use pilot_agent::{
     cli::{Cli, Target},
     model::Provider,
@@ -11,7 +12,7 @@ use std::{
     },
 };
 
-const USAGE: &str = "pilot-agent --capabilities\npilot-agent --inspect-window XID\npilot-agent --skills DIR --request-status ID\npilot-agent --memory DIR < COMMAND.json\npilot-agent --memory DIR [--memory-title LABEL] TASK.json ...\npilot-agent --assist [--write] < REQUEST.json\npilot-agent TASK.json MODEL.json --skills DIR VALUES.json [--auto-transfer | --transfer-form SOURCE.json MAP.json] [--anchor ROLE NAME | --visual-anchor X Y] [--request-id ID [--recover-fields]] [--repair] [--resume ALIASES.json] [--background] [--write] [--images] TARGET\npilot-agent TASK.json MODEL.json --auto-skill FILE ROLE ANCHOR VALUES.json [--write] TARGET\npilot-agent TASK.json --skill FILE VALUES.json [--write] TARGET\npilot-agent TASK.json MODEL.json [--learn FILE ROLE ANCHOR] [--write] [--images] (--window XID | --target-key HEX --auto-window XID | --target-key HEX --web-window XID | --desktop [KEY] | --socket PATH | --invite-stdin)";
+const USAGE: &str = "pilot-agent --capabilities\npilot-agent (--task-stdin | --goal-stdin | --task-mcp) PROFILE --write (--password-stdin | --invite-stdin)\npilot-agent --inspect-window XID\npilot-agent --skills DIR --request-status ID\npilot-agent --memory DIR < COMMAND.json\npilot-agent --memory DIR [--memory-title LABEL] TASK.json ...\npilot-agent --assist [--write] < REQUEST.json\npilot-agent TASK.json MODEL.json --skills DIR VALUES.json [--auto-transfer [--field-aliases FILE] | --transfer-form SOURCE.json MAP.json] [--anchor ROLE NAME | --visual-anchor X Y] [--request-id ID [--recover-fields]] [--repair] [--resume ALIASES.json] [--background] [--write] [--images] TARGET\npilot-agent TASK.json MODEL.json --auto-skill FILE ROLE ANCHOR VALUES.json [--write] TARGET\npilot-agent TASK.json --skill FILE VALUES.json [--write] TARGET\npilot-agent TASK.json MODEL.json [--learn FILE ROLE ANCHOR] [--write] [--images] (--window XID | --target-key HEX --auto-window XID | --target-key HEX --web-window XID | --desktop [KEY] | --socket PATH | --invite-stdin | --password-stdin)";
 fn config<T: serde::de::DeserializeOwned>(path: &str) -> Result<T> {
     let raw = std::fs::read(path).map_err(|_| "config_unavailable")?;
     serde_json::from_slice(&raw).map_err(|_| "invalid_config")
@@ -122,6 +123,14 @@ fn execute() -> Result<serde_json::Value> {
             "--auto-transfer" if catalog.is_some() && !options.auto_transfer => {
                 options.auto_transfer = true
             }
+            "--field-aliases" if catalog.is_some() && options.field_aliases.is_none() => {
+                let [path, remaining @ ..] = rest else {
+                    return Err("invalid_arguments");
+                };
+                options.field_aliases = Some(config(path)?);
+                tail = remaining;
+                continue;
+            }
             "--transfer-form" if catalog.is_some() && options.transfer.is_none() => {
                 let [source, map, remaining @ ..] = rest else {
                     return Err("invalid_arguments");
@@ -209,6 +218,18 @@ fn execute() -> Result<serde_json::Value> {
             Target::Desktop(Some(key.parse().map_err(|_| "invalid_target")?))
         }
         [s, path] if s == "--socket" => Target::Socket(path.clone()),
+        [s] if s == "--password-stdin" => {
+            let mut line = String::new();
+            std::io::stdin()
+                .lock()
+                .take(4096)
+                .read_line(&mut line)
+                .map_err(|_| "login_failed")?;
+            if !line.ends_with('\n') {
+                return Err("login_failed");
+            }
+            Target::Password(line.trim_end().into())
+        }
         [s] if s == "--invite-stdin" => {
             let mut line = String::new();
             std::io::stdin()
@@ -333,6 +354,18 @@ fn execute() -> Result<serde_json::Value> {
     Ok(finish(report))
 }
 fn main() {
+    if let Some(mode @ ("--task-mcp" | "--task-stdin" | "--goal-stdin")) =
+        std::env::args().nth(1).as_deref()
+    {
+        match task_mcp::serve(mode) {
+            Ok(true) => return,
+            Ok(false) => std::process::exit(1),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
+    }
     if std::env::args().nth(1).as_deref() == Some("--capabilities") {
         let mut targets = serde_json::json!({"invite":["set_text","invoke"]});
         if cfg!(target_os = "macos") {
@@ -349,6 +382,7 @@ fn main() {
         println!(
             "{}",
             serde_json::json!({
+                "task_mcp":["auto","replay"],"task_stdin":true,"goal_stdin":true,
                 "memory":{"opt_in":true,"backend":"sqlite","facts":true,"task_history":true},
                 "skills":{"learn":true,"auto":true,"catalog":true,"resident_auto":true,"recover_fields":cfg!(target_os="macos"),"resume":"authorized_transition","staged_catalog":true,"background_ax":cfg!(target_os="macos"),"background_uia":cfg!(windows),"repair":"pre_dispatch","visual":"exact_patch","actions":["set_text","invoke","click"],"version":1},"targets":targets,"providers":["vision_stream","live_vision","replay","openai","adaptive","stream","stream_form","discover"],"staged_skill_version":2,"discovered_skill_version":3,
                 "assist":{"available":cfg!(any(windows,target_os="macos")),"preview_required":true,"max_actions":4,"background":true},

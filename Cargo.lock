@@ -651,15 +651,18 @@ dependencies = [
  "flate2",
  "getrandom 0.3.4",
  "jpeg-decoder",
+ "libc",
  "libloading",
  "lz4_flex",
  "openh264",
+ "pilot-agent",
  "pilot-windows",
  "png",
  "rayon",
  "rcgen",
  "ring",
  "rustls",
+ "serde",
  "serde_json",
  "sha2",
 ]
@@ -674,6 +677,7 @@ dependencies = [
  "pilot-web",
  "serde_json",
  "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

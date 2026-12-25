@@ -66,7 +66,7 @@ impl Watch {
 }
 
 pub(super) fn safe(text: &str) -> bool {
-    !text.is_empty() && text.len() <= 2048 && !text.contains('\0')
+    !text.is_empty() && text.len() <= super::MAX_CLIPBOARD_BYTES && !text.contains('\0')
 }
 
 pub(super) fn is_clip(event: &Value) -> bool {
@@ -186,7 +186,9 @@ mod tests {
             apply(Some(&board), Some(&read), &mut reply);
             assert_eq!(reply["clipText"], link);
         }
-        for secret in ["a\0b", &"x".repeat(2049)] {
+        let maximum = "🙂".repeat(super::super::MAX_CLIPBOARD_BYTES / 4);
+        assert!(safe(&maximum));
+        for secret in ["a\0b", &format!("{maximum}x")] {
             let mut reply = active.clone();
             board.write(secret).unwrap();
             apply(Some(&board), Some(&read), &mut reply);

@@ -111,12 +111,7 @@ impl<'a> Owner<'a> {
     fn clear(&mut self) {
         if self.active {
             let mut lane = self.lane.lock().unwrap();
-            if let Some(socket) = lane.session.take().and_then(|s| s.socket.upgrade()) {
-                socket.stop();
-            }
-            if let Some(target) = &mut lane.target {
-                target.release();
-            }
+            lane.revoke();
             self.active = false;
         }
     }
@@ -128,6 +123,17 @@ impl Drop for Owner<'_> {
 }
 
 impl Lane {
+    pub(super) fn revoke(&mut self) {
+        if let Some(s) = self.session.take() {
+            if let Some(socket) = s.socket.upgrade() {
+                socket.stop();
+            }
+            if let Some(target) = &mut self.target {
+                target.release();
+            }
+        }
+    }
+
     pub fn tick(&mut self) {
         if self.session.is_some()
             && let Some(target) = &mut self.target
@@ -206,7 +212,7 @@ impl Hub {
     ) -> io::Result<()> {
         let _bound = Bound(&self.lane, peer);
         loop {
-            if self.stopped.load(Ordering::Acquire) {
+            if self.stopped.load(Ordering::Acquire) || self.desktop_paused.load(Ordering::Acquire) {
                 return Ok(());
             }
             let result = self.lane.lock().unwrap().submit(peer, &req);

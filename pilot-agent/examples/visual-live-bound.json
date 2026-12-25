@@ -1,0 +1,7 @@
+{
+  "trigger": {"engine":"gpt_live","model":"gpt-live-1.2"},
+  "selector": {"engine":"bound"},
+  "required_label": "Pilot Test",
+  "condition": "The offline form titled Pilot Test with the Send button is visible.",
+  "fixed_form": true
+}

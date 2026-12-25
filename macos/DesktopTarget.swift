@@ -92,6 +92,7 @@ private final class LatestSurface: NSObject, SCStreamOutput, SCStreamDelegate, @
   }
 
   private let display: Display
+  var sharedBounds: CGRect { display.bounds }
   private var width = 0
   private var height = 0
   private let showCursor: Bool
@@ -602,7 +603,7 @@ private final class LatestSurface: NSObject, SCStreamOutput, SCStreamDelegate, @
       ]
       let shortcuts: [String: CGKeyCode] = [
         "tab": 48, "a": 0, "c": 8, "v": 9, "x": 7, "z": 6, "s": 1,
-        "f": 3, "w": 13, "t": 17, "l": 37, "space": 49,
+        "f": 3, "w": 13, "t": 17, "l": 37, "n": 45, "space": 49,
       ]
       let code: CGKeyCode
       var unicode: [UniChar] = []
@@ -656,5 +657,79 @@ extension DesktopTarget.Display {
     rotation = CGDisplayRotation(current)
     pixelWidth = mode.pixelWidth
     pixelHeight = mode.pixelHeight
+  }
+}
+
+// Only fixed system applications are addressable. AX objects stay on this host.
+@MainActor struct MacDesktopFocus {
+  static let apps = [
+    "terminal": ("com.apple.Terminal", "/System/Applications/Utilities/Terminal.app"),
+    "textedit": ("com.apple.TextEdit", "/System/Applications/TextEdit.app"),
+    "calculator": ("com.apple.calculator", "/System/Applications/Calculator.app"),
+    "finder": ("com.apple.finder", "/System/Library/CoreServices/Finder.app"),
+    "safari": ("com.apple.Safari", "/Applications/Safari.app")
+  ]
+  let pid: pid_t
+  let name: String
+  let window: AXUIElement?
+  let field: AXUIElement?
+  let bounds: CGRect?
+
+  init?() {
+    guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+    pid = app.processIdentifier
+    let node = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(node, 0.15)
+    func element(_ key: String) -> AXUIElement? {
+      guard let value = AXTarget.read(node, key), CFGetTypeID(value) == AXUIElementGetTypeID()
+      else { return nil }
+      return (value as! AXUIElement)
+    }
+    window = element("AXFocusedWindow")
+    field = element("AXFocusedUIElement")
+    bounds = window.flatMap { AXTarget.rect($0) }
+    name = Self.apps.first { $0.value.0 == app.bundleIdentifier }?.key ?? "other"
+  }
+
+  func matches(_ other: Self?) -> Bool {
+    guard let other else { return false }
+    return pid == other.pid && window == other.window && field == other.field && bounds == other.bounds
+  }
+
+  func rect(_ screen: CGRect, _ width: Int, _ height: Int) -> [Int]? {
+    guard let bounds, screen.width > 0, screen.height > 0 else { return nil }
+    let box = bounds.intersection(screen)
+    guard !box.isEmpty else { return nil }
+    let sx = CGFloat(width)/screen.width, sy = CGFloat(height)/screen.height
+    let x = Int((box.minX-screen.minX)*sx), y = Int((box.minY-screen.minY)*sy)
+    return [x,y,min(width,Int(ceil((box.maxX-screen.minX)*sx)))-x,
+      min(height,Int(ceil((box.maxY-screen.minY)*sy)))-y]
+  }
+
+  static func perform(_ event: Object) -> String? {
+    guard let key = event["app"] as? String, let (id,path) = apps[key]
+    else { return "unsupported_input" }
+    if event["kind"] as? String == "openApp" {
+      guard Bundle(path:path)?.bundleIdentifier == id else { return "launch_failed" }
+      NSWorkspace.shared.openApplication(at: URL(fileURLWithPath:path),
+        configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+      return nil
+    }
+    let running = NSRunningApplication.runningApplications(withBundleIdentifier:id)
+    guard running.count == 1, let app = running.first else {
+      return running.isEmpty ? "window_not_found" : "ambiguous_window"
+    }
+    let node = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(node, 0.2)
+    let windows = (AXTarget.read(node, "AXWindows") as? [AXUIElement] ?? []).filter {
+      AXTarget.read($0, "AXMinimized") as? Bool == false &&
+      AXTarget.read($0, "AXRole") as? String == "AXWindow"
+    }
+    guard windows.count == 1, let window = windows.first else {
+      return windows.isEmpty ? "window_not_found" : "ambiguous_window"
+    }
+    guard AXTarget.activate(app, node: node) else { return "focus_denied" }
+    AXUIElementPerformAction(window, "AXRaise" as CFString)
+    return nil
   }
 }

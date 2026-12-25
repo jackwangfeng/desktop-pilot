@@ -18,49 +18,8 @@ struct Frame {
     height: u64,
 }
 
-fn event(mut req: Value, frame: &Frame) -> Result<Value, &'static str> {
-    let obj = req.as_object_mut().ok_or("invalid_action")?;
-    obj.remove("frame");
-    let op = obj.remove("op").ok_or("invalid_action")?;
-    let n = match op.as_str() {
-        Some("move") => 2,
-        Some("click") => {
-            obj.entry("button").or_insert(json!("left"));
-            obj.entry("count").or_insert(json!(1));
-            if !matches!(obj["button"].as_str(), Some("left" | "right"))
-                || !matches!(obj["count"].as_u64(), Some(1..=2))
-            {
-                return Err("invalid_action");
-            }
-            4
-        }
-        Some("drag") => 4,
-        Some("scroll")
-            if matches!(
-                obj.get("dy").and_then(Value::as_i64),
-                Some(-600..=-1 | 1..=600)
-            ) =>
-        {
-            3
-        }
-        _ => return Err("invalid_action"),
-    };
-    let inside = |key: &str, max| {
-        obj.get(key)
-            .and_then(Value::as_u64)
-            .is_some_and(|p| p < max)
-    };
-    if !inside("x", frame.width)
-        || !inside("y", frame.height)
-        || (op == "drag" && (!inside("toX", frame.width) || !inside("toY", frame.height)))
-    {
-        return Err("out_of_bounds");
-    }
-    if obj.len() != n {
-        return Err("invalid_arguments");
-    }
-    obj.insert("kind".into(), op);
-    Ok(req)
+fn event(req: Value, frame: &Frame) -> Result<Value, &'static str> {
+    pilot_web::agent::desktop::pointer_event(req, frame.width, frame.height)
 }
 
 struct Desktop {

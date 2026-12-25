@@ -16,6 +16,7 @@ pub enum Target {
     Desktop(Option<u64>),
     Socket(String),
     Invite(String),
+    Password(String),
 }
 struct Route {
     id: u32,
@@ -31,7 +32,7 @@ pub struct Cli {
     stopped: bool,
     route: Option<Route>,
     caps: Capabilities,
-    lease: Option<(u32, Value)>,
+    lease: Option<(u32, Value, Instant)>,
 }
 
 // Host rectangles use screen coordinates. Ignore partial or invalid boxes:
@@ -192,6 +193,11 @@ impl Cli {
                 cmd.arg(path);
                 Scope::Socket
             }
+            Target::Password(line) if !line.chars().any(char::is_control) => {
+                invite = Some(line);
+                cmd.arg("--password-stdin");
+                Scope::Invite
+            }
             Target::Invite(line)
                 if line.starts_with("pilot+ai://") && !line.chars().any(char::is_control) =>
             {
@@ -291,6 +297,7 @@ impl Cli {
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Observation> {
         self.lease = None;
+        let started = Instant::now();
         let images = self.caps.images && !receipt_only;
         let mut r = self.exchange_checked(
             if matches!(self.caps.scope, Scope::Web(_)) {
@@ -382,6 +389,7 @@ impl Cli {
                     ("frame".into(), frame),
                     ("controls".into(), controls),
                 ])),
+                started,
             ));
         }
         Ok(obs)
@@ -414,11 +422,14 @@ impl Cli {
             .collect()
     }
     fn take_action(&mut self, turn: u32, action: &Action) -> Result<Value> {
-        let (_, r) = self
+        let (_, r, started) = self
             .lease
             .take()
-            .filter(|(t, _)| *t == turn)
+            .filter(|(t, _, _)| *t == turn)
             .ok_or("expired_frame")?;
+        if started.elapsed() >= Duration::from_secs(15) {
+            return Err("expired_frame");
+        }
         if !self.caps.writable {
             return Err("read_only");
         }
@@ -539,6 +550,19 @@ impl Drop for Cli {
     }
 }
 impl Executor for Cli {
+    fn lease_started(&self) -> Option<Instant> {
+        self.lease.as_ref().map(|x| x.2)
+    }
+    fn carry_poll(&mut self, turn: u32) -> bool {
+        if let Some((current, _, _)) = &mut self.lease
+            && *current == turn
+            && turn < u32::MAX
+        {
+            *current += 1;
+            return true;
+        }
+        false
+    }
     fn recovery_window(&self) -> Result<blake3::Hash> {
         if self.caps.scope != Scope::Window || self.caps.images {
             return Err("recovery_unsupported");
@@ -595,7 +619,7 @@ impl Executor for Cli {
         self.snapshot(turn, receipt, check)
     }
     fn binding(&self) -> Option<blake3::Hash> {
-        let (_, r) = self.lease.as_ref()?;
+        let (_, r, _) = self.lease.as_ref()?;
         let mut digest = blake3::Hasher::new();
         digest.update(r["window"].to_string().as_bytes());
         for c in r["controls"].as_array().into_iter().flatten() {

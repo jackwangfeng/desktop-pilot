@@ -4,6 +4,45 @@ import 'package:pilot_viewer/share_settings.dart';
 import 'package:pilot_viewer/password_login.dart';
 
 void main() {
+  testWidgets(
+    'home password setup needs no active share or network and preserves port and startup',
+    (t) async {
+      Map<String, Object?>? saved;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ShareSettings(
+              passwordOnly: true,
+              port: 24113,
+              autoPort: false,
+              fixed: false,
+              save: (fields) async {
+                saved = fields;
+                return {'port': 24113, 'fixed': true};
+              },
+            ),
+          ),
+        ),
+      );
+      expect(find.text('自动选端口'), findsNothing);
+      expect(find.byType(TextField), findsNWidgets(2));
+      for (final input in t.widgetList<TextField>(find.byType(TextField))) {
+        expect(input.obscureText, true);
+      }
+      await t.enterText(find.byType(TextField).first, 'fixture-password');
+      await t.tap(find.text('保存'));
+      await t.pumpAndSettle();
+      expect(saved, isNull);
+      await t.enterText(find.byType(TextField).last, 'fixture-password');
+      await t.tap(find.text('保存'));
+      await t.pumpAndSettle();
+      expect(saved, {
+        'autoPort': false,
+        'port': 24113,
+        'password': 'fixture-password',
+      });
+    },
+  );
   test('port diagnostics never include raw exceptions', () {
     expect(
       shareFailure(StateError('port_denied'), 21118),

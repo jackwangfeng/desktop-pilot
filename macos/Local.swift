@@ -83,6 +83,7 @@ import CryptoKit
 // listener or share is started. AXTarget pins one AX window for the session.
 @MainActor private enum LocalHost {
   static var session: LiveSession?
+  static var nativePool = false
   static var desktop: LocalDisplay?
   static var browser: AXTarget.WebSession?
 
@@ -94,7 +95,15 @@ import CryptoKit
       desktop = nil
       session?.stop()
       session = nil
+      nativePool = false
       return ["ok": true]
+    }
+    if op == "open_native" || nativePool {
+      // stdin blocks the main thread between requests. Drain pending workspace
+      // changes before binding or checking focus, without waiting for new input.
+      for _ in 0..<32 {
+        if CFRunLoopRunInMode(.defaultMode, 0, true) != .handledSource { break }
+      }
     }
     if op == "displays" {
       let displays: [Object] = DesktopTarget.Display.available().map { display in
@@ -104,13 +113,19 @@ import CryptoKit
       }
       return ["ok":true,"displays":displays]
     }
+    // Consent probes may overlap. No desktop metadata is queried here.
+    let screenProbe = op == "open_native" && session == nil
+      ? LiveSession.Preflight { CGPreflightScreenCaptureAccess() } : nil
     if op != "open_desktop" && desktop == nil && !AXIsProcessTrusted() { return ["ok": false, "error": "accessibility_denied"] }
     // AX sessions remain local to one validated window and use no image leases.
-    if let session, ProcessInfo.processInfo.environment["PILOT_LOCAL_AX_ONLY"] == "1" {
+    if let session, nativePool || ProcessInfo.processInfo.environment["PILOT_LOCAL_AX_ONLY"] == "1" {
+      if nativePool && op == "perform_named" { return session.performNamed(req) }
       return session.dispatchAX(req)
     }
 
-    guard CGPreflightScreenCaptureAccess() else {
+    // For a new pool target AXTarget performs both preflights itself before
+    // reading the window list. Do not repeat the screen check in this call.
+    guard op == "open_native" || CGPreflightScreenCaptureAccess() else {
       return ["ok": false, "error": "screen_recording_denied"]
     }
     do {
@@ -119,23 +134,58 @@ import CryptoKit
         return try browser.command(req["request"] as? Object ?? [:])
       }
       switch op {
-      case "open_auto":
+      case "native_ready":
+        guard session == nil, browser == nil, desktop == nil, LocalDisplay.unlocked()
+          else { throw PilotError.stopped }
+        return ["ok":true,"ready":true]
+      case "open_auto", "open_native":
+        let pool = op == "open_native"
         guard session == nil, desktop == nil, let id = req["xid"] as? UInt32,
-          let write = req["write"] as? Bool, LocalDisplay.unlocked(),
-          let target = try DesktopWindows.scope.resolve(id) as? AXTarget,
-          let bundle = target.bundleID, !bundle.isEmpty, let started = target.processStarted,
-          let info = try? target.info(), let pid = info["pid"] as? Int, let title = info["title"] as? String
-        else { throw PilotError.invalid_action }
+          let write = req["write"] as? Bool else { throw PilotError.invalid_action }
+        guard LocalDisplay.unlocked() else { throw PilotError.stopped }
+        let target: AXTarget
+        let pid: Int
+        let title: String
+        if pool {
+          // The supplied identity is an expectation, never a grant. Check
+          // layer, owner, title and AX uniqueness in a single window list.
+          guard let owner = req["pid"] as? Int32, owner > 0,
+            let expected = req["title"] as? String, !expected.isEmpty else { throw PilotError.invalid_action }
+          var candidate = try AXTarget(pid:owner, windowID:id, title:expected, requireDesktopWindow:true, screenProbe:screenProbe)
+          // LaunchServices may not have published the application metadata
+          // yet. Only wait before binding, never retry a write or changed ID.
+          for delay in [0.004, 0.012] {
+            if candidate.processStarted != nil && candidate.bundleID?.isEmpty == false { break }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: delay))
+            guard LocalDisplay.unlocked() else { throw PilotError.stopped }
+            let next = try AXTarget(pid:owner, windowID:id, title:expected, requireDesktopWindow:true)
+            guard candidate.sameWindow(as: next) else { throw AXTarget.Failure.window_changed }
+            candidate = next
+          }
+          target = candidate
+          pid = Int(owner)
+          title = expected
+        } else {
+          guard let resolved = try DesktopWindows.scope.resolve(id) as? AXTarget,
+            let info = try? resolved.info(), let owner = info["pid"] as? Int, let label = info["title"] as? String
+          else { throw PilotError.invalid_action }
+          target = resolved
+          pid = owner
+          title = label
+        }
+        guard let bundle = target.bundleID, !bundle.isEmpty, let started = target.processStarted
+        else { return ["ok":false,"error":"missing_identity"] }
         // Resolve once. A failed Chrome session must never fall back to native AX.
         let web = bundle == "com.google.Chrome"
         let key: String
         if web {
+          guard !pool else { throw AXTarget.Failure.unsupported_browser }
           let page = try AXTarget.WebSession(target, write: write)
           key = page.url
           browser = page
         } else {
           guard req["web_only"] as? Bool == false,
-            ProcessInfo.processInfo.environment["PILOT_LOCAL_AX_ONLY"] == "1"
+            pool || ProcessInfo.processInfo.environment["PILOT_LOCAL_AX_ONLY"] == "1"
           else { throw PilotError.invalid_action }
           let browsers = ["com.google.chrome", "com.apple.safari", "org.mozilla.firefox",
             "com.microsoft.edgemac", "com.brave.browser", "com.operasoftware.opera",
@@ -144,7 +194,8 @@ import CryptoKit
             else { throw AXTarget.Failure.unsupported_browser }
           target.nativeOnly = true
           key = bundle
-          session = LiveSession(target, write: write)
+          session = LiveSession(target, write: write, nativeWindow: pool ? id : nil)
+          nativePool = pool
         }
         return ["ok":true, "scope":web ? "web" : "application", "xid":id,
           "pid":pid,"process_started":started,"title":title,

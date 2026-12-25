@@ -92,6 +92,8 @@ def trial(root, case, profile, value, request_id):
             "--socket",
             sock,
         ]
+        if case == "unlearned":
+            del cmd[cmd.index("--skills"):cmd.index("--memory")]
         if case == "repair":
             cmd.append("--repair")
         p = sp.run(cmd, check=False, text=True, capture_output=True, timeout=55)
@@ -103,7 +105,11 @@ def trial(root, case, profile, value, request_id):
             json.dumps({"case": case, "receipt": actual, "report": report}), flush=True
         )
         stats = report["visual_route"]
-        if case == "drift":
+        if case == "unlearned":
+            assert actual == [value] and report["ok"]
+            assert stats["used"] == "bw" and stats["requests"] == 2
+            assert stats["sessions"] == 0 and stats["delegations"] == 0
+        elif case == "drift":
             assert (
                 not actual
                 and report["error"] == "skill_layout_changed"
@@ -127,7 +133,11 @@ def trial(root, case, profile, value, request_id):
                 )
             else:
                 assert report["skill_mode"] == case
-                assert report["skill_saved"] and stats["requests"] == 2
+                assert report["skill_saved"]
+                if stats["selector"]["engine"] == "bound":
+                    assert stats["requests"] == 0 and stats["bound_proposals"] == 2
+                else:
+                    assert stats["requests"] == 2
                 if stats["trigger"]["engine"] == "gpt_live":
                     assert (
                         stats["sessions"] == 1
@@ -145,6 +155,13 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         profile = sys.argv[1]
+        if profile == "--auto-bw":
+            config = root / "auto-bw.json"
+            policy = json.loads(Path("pilot-agent/examples/visual-auto.json").read_text())
+            policy["fixed_form"] = False
+            config.write_text(json.dumps(policy))
+            trial(root, "unlearned", config, "Hello", None)
+            sys.exit(0)
         trial(root, "wrong", profile, "Hello", "request-01")
         trial(root, "learn", profile, "Hello", "request-01")
         other = sys.argv[2] if len(sys.argv) > 2 else profile

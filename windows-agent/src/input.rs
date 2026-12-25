@@ -355,9 +355,25 @@ impl Input {
                 e["usage"].as_u64().ok_or(INVALID)?,
                 e["shift"].as_bool().ok_or(INVALID)?,
             )?,
+            "runDialog" if n == 1 && crate::desktop_apps::available() => {
+                batch.scan_chord(Some((0x5b, true)), 0x13, false)
+            }
             "switchIme" if n == 1 => batch.scan_chord(Some((0x5b, true)), 0x39, false), // Win+Space
             "toggleIme" if n == 1 => batch.scan_chord(None, 0x2a, false),               // Shift
             "text" if n == 2 => batch.text(e["text"].as_str().ok_or(INVALID)?)?,
+            "pasteText" if n == 2 => {
+                use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+                let target = unsafe { GetForegroundWindow() };
+                if target.0.is_null() {
+                    return Err("input_blocked");
+                }
+                crate::clipboard::SystemClipboard
+                    .prepare_paste(e["text"].as_str().ok_or(INVALID)?)?;
+                if unsafe { GetForegroundWindow() } != target {
+                    return Err("input_blocked");
+                }
+                batch.shortcut("v")?;
+            }
             "key" if n == 2 => batch.navigation(e["key"].as_str().ok_or(INVALID)?)?,
             "shortcut" if n == 2 => batch.shortcut(e["key"].as_str().ok_or(INVALID)?)?,
             _ => return Err(INVALID),
@@ -452,6 +468,16 @@ mod tests {
     #[test]
     #[ignore = "requires a dedicated unlocked Windows desktop with Microsoft Pinyin"]
     fn microsoft_pinyin_edit() {
+        edit_test(false);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated unlocked Windows desktop and replaces clipboard text"]
+    fn paste_unicode_edit() {
+        edit_test(true);
+    }
+
+    fn edit_test(paste: bool) {
         use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
         fn pump(ms: u64) {
             let start = Instant::now();
@@ -489,7 +515,14 @@ mod tests {
                 Default::default(),
                 w!("EDIT"),
                 w!(""),
-                WS_CHILD | WS_BORDER | WS_VISIBLE,
+                WS_CHILD
+                    | WS_BORDER
+                    | WS_VISIBLE
+                    | if paste {
+                        WINDOW_STYLE(ES_MULTILINE as u32)
+                    } else {
+                        Default::default()
+                    },
                 10,
                 10,
                 440,
@@ -518,6 +551,23 @@ mod tests {
                 let n = GetWindowTextW(edit, &mut buf) as usize;
                 String::from_utf16_lossy(&buf[..n])
             };
+            if paste {
+                use pilot_core::direct::{Clipboard, CopySource};
+                let board = crate::clipboard::SystemClipboard;
+                let sample = "中文🙂\nDesktopPilot";
+                inject(json!({"kind":"pasteText","text":sample}));
+                pump(420);
+                assert_eq!(GetForegroundWindow(), panel);
+                assert_eq!(GetFocus(), edit);
+                assert!(board.read().is_ok_and(|s| s == "中文🙂\r\nDesktopPilot"));
+                assert_eq!(read(), "中文🙂\r\nDesktopPilot");
+                assert_eq!(board.read_copy(), Err("local_paste"));
+                board.write("remote copy").unwrap();
+                assert_eq!(board.read_copy().unwrap(), "remote copy");
+                DestroyWindow(panel).unwrap();
+                windows::Win32::System::Ole::OleUninitialize();
+                return;
+            }
             let changed = language() != 0x804;
             if changed {
                 inject(json!({"kind":"switchIme"}));

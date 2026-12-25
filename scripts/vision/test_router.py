@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from scripts.vision.router import candidates, live_batch, option_boxes, route
+from scripts.vision.router import candidates, live_batch, option_boxes, resolve_profile, route, validate
 
 
 def agent(*frames):
@@ -38,6 +38,62 @@ def stats():
 
 
 class RouterTests(unittest.TestCase):
+    def test_auto_policy(self):
+        policy = {"mode": "auto", "bw_model": "joy"}
+        profile = {"condition": "ready", "required_label": "Lab", "routing": policy}
+        task = {"goal": "Rome", "allow": {"set_text": ["City"], "invoke": ["Apply"]}}
+        def engines():
+            p = resolve_profile(task, profile)
+            validate(task, p, {"City": "Rome"}, False)
+            return p["trigger"]["engine"], p["selector"]["engine"]
+        self.assertEqual(engines(), ("bw", "bw"))
+        profile["fixed_form"] = True
+        self.assertEqual(engines(), ("immediate", "bound"))
+        policy["live_gate"] = True
+        with self.assertRaisesRegex(ValueError, "cloud_not_allowed"):
+            engines()
+        policy["allow_cloud"] = "false"
+        with self.assertRaisesRegex(ValueError, "invalid_routing_policy"):
+            engines()
+        policy["allow_cloud"] = True
+        self.assertEqual(engines(), ("gpt_live", "bound"))
+        profile["fixed_form"] = False
+        self.assertEqual(engines(), ("gpt_live", "decisions"))
+        policy["live_gate"] = False
+        task["allow"]["invoke"].append("Preview")
+        self.assertEqual(engines(), ("gpt_live", "decisions"))
+        policy["allow_cloud"] = False
+        self.assertEqual(engines(), ("bw", "bw"))
+
+    def test_bound_requires_explicit_unique_form(self):
+        p = {"trigger": {"engine": "immediate"}, "selector": {"engine": "bound"},
+             "condition": "ready", "required_label": "Lab"}
+        task = {"goal": "Rome", "allow": {"set_text": ["City"], "invoke": ["Apply"]}}
+        with self.assertRaisesRegex(ValueError, "bound_form_required"):
+            validate(task, p, {"City": "Rome"}, False)
+        p["fixed_form"] = True
+        task["allow"]["invoke"].append("Preview")
+        with self.assertRaisesRegex(ValueError, "bound_form_required"):
+            validate(task, p, {"City": "Rome"}, False)
+
+    def test_bound_rechecks_pixels_after_delegation(self):
+        a = agent("a", "a", "a", "a", "b", "b")
+        rows = list(map(json.loads, a.stdout))
+        for row in rows[:-1]:
+            row["allow"] = {"set_text": ["City"], "invoke": ["Apply"]}
+            row["observation"]["controls"] = [
+                {"enabled": True, "name": "City", "actions": ["set_text"]}
+            ]
+        a.stdout = map(json.dumps, rows)
+        s = stats()
+        with patch("scripts.vision.router.time.sleep"):
+            route(a, {"selector": {"engine": "bound"}}, {"City": "Rome"}, s,
+                  prepared=(lambda _, turn: turn not in (1, 3), None))
+        self.assertEqual([json.loads(x)["action"]["op"] for x in a.stdin.getvalue().splitlines()],
+                         ["listen"] * 5 + ["set_text"])
+        self.assertEqual((s["requests"], s["bound_proposals"]), (0, 1))
+
+
     def test_boxes_do_not_grant_coordinates_or_overwrite_existing_text(self):
         controls = [{"name": "Office", "enabled": True, "actions": ["set_text"]}]
         allow = {"set_text": ["Office"], "invoke": []}

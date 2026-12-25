@@ -32,11 +32,16 @@ class ConnectionHome extends StatefulWidget {
     required this.onSelect,
     required this.onRemove,
     this.sharing,
+    this.serviceManaged = false,
+    this.editPassword,
+    this.hasPassword = false,
     this.transfer,
   });
 
   final String machine;
   final bool active;
+  final bool serviceManaged, hasPassword;
+  final VoidCallback? editPassword;
   final String? deviceId, expectedHost;
   final TextEditingController address;
   final FocusNode fieldFocus;
@@ -263,6 +268,28 @@ class _ConnectionHomeState extends State<ConnectionHome> {
               ),
             ),
           const SizedBox(height: 6),
+          if (widget.editPassword != null)
+            OutlinedButton(
+              onPressed: widget.editPassword,
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 10,
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.lock_outline, size: 17),
+                  const SizedBox(width: 6),
+                  const Expanded(child: Text('普通共享永久密码')),
+                  Text(
+                    widget.hasPassword ? '修改' : '设置',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  const Icon(Icons.chevron_right, size: 16),
+                ],
+              ),
+            ),
           SizedBox(width: double.infinity, child: widget.sharing!),
         ] else ...[
           const SizedBox(height: 16),
@@ -700,6 +727,8 @@ class _ConnectionHomeState extends State<ConnectionHome> {
                   child: Text(
                     viewerOnly
                         ? '仅查看'
+                        : widget.serviceManaged
+                        ? (widget.active ? '服务监听中' : '由常驻服务管理')
                         : widget.active
                         ? '正在共享本机'
                         : '本机未共享',

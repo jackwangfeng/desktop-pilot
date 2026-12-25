@@ -63,6 +63,10 @@ impl Worker {
         thread::Builder::new()
             .name("pilot-capture".into())
             .spawn(move || {
+                // In system mode, capture the same desktop as the input thread.
+                let Ok(_desktop) = crate::system::attach() else {
+                    return;
+                };
                 let mut source = Capture::default();
                 let mut stamp = super::stamp::Stamp::default();
                 let local_cursor = std::env::var_os("PILOT_CURSOR_TILE").as_deref()

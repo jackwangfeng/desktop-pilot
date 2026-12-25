@@ -30,6 +30,7 @@ class PilotFrame {
   final bool copyOut;
   final String? copied;
   final bool clipboard;
+  final int clipboardMaxBytes;
   final String? clipText;
   bool sameSurface(PilotFrame other) =>
       textureId != null &&
@@ -45,6 +46,7 @@ class PilotFrame {
       pasteText == other.pasteText &&
       pointer == other.pointer &&
       clipboard == other.clipboard &&
+      clipboardMaxBytes == other.clipboardMaxBytes &&
       copyOut == other.copyOut &&
       audio == other.audio &&
       displayModes?.output == other.displayModes?.output &&
@@ -71,6 +73,7 @@ class PilotFrame {
     this.copyOut = false,
     this.copied,
     this.clipboard = false,
+    this.clipboardMaxBytes = 2048,
     this.clipText,
     this.control = false,
     this.desktop = false,
@@ -153,6 +156,7 @@ class PilotClient {
         copyOut: raw.copyOut,
         copied: raw.copied,
         clipboard: raw.clipboard,
+        clipboardMaxBytes: raw.clipboardMaxBytes,
         clipText:
             raw.clipboard &&
                 input.length == 1 &&

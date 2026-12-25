@@ -1,6 +1,6 @@
 //! Authenticated loopback JSONL. Each client owns a pinned UIA tree and frame history.
 use crate::{input::Input, screen, uia::Tree, window};
-use pilot_core::Session;
+use pilot_core::{Session, direct::DesktopPause, display::Grace};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -14,10 +14,11 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
-const LIMIT: u64 = 8192;
+const LIMIT: u64 = 8192 + 6 * pilot_core::direct::MAX_CLIPBOARD_BYTES as u64;
 
 #[derive(Default)]
 struct Revocation {
+    paused: AtomicBool,
     stopped: AtomicBool,
     active: Mutex<Vec<std::sync::Weak<TcpStream>>>,
 }
@@ -34,6 +35,9 @@ impl Revocation {
     fn register(&self, socket: &Arc<TcpStream>) -> Result<()> {
         let mut guard = self.active.lock().unwrap_or_else(|p| p.into_inner());
         self.check()?;
+        if self.paused.load(Ordering::Acquire) {
+            return Err("desktop_unavailable");
+        }
         guard.retain(|s| s.strong_count() > 0);
         if guard.len() >= 6 {
             return Err("busy");
@@ -44,6 +48,10 @@ impl Revocation {
 
     fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
+        self.disconnect();
+    }
+
+    fn disconnect(&self) {
         for socket in self
             .active
             .lock()
@@ -59,6 +67,7 @@ impl Revocation {
 type SharedDisplay = Arc<Mutex<screen::Modes>>;
 pub struct Server {
     modes: Option<SharedDisplay>,
+    missing: Grace,
     revoke: Arc<Revocation>,
     worker: JoinHandle<()>,
 }
@@ -76,6 +85,7 @@ impl pilot_core::direct::DesktopInput for FastInput {
         };
         for e in events {
             if modes.generation != generation
+                || self.revoke.paused.load(Ordering::Acquire)
                 || self.revoke.check().is_err()
                 || modes.current.verify().is_err()
                 || self.input.apply(e, size, modes.current).is_err()
@@ -164,6 +174,14 @@ impl Server {
                                     let _keep = copy;
                                     let mut session =
                                         Connection::new(xid, initial, desktop, writable);
+                                    session.allow_uia_only = !desktop
+                                        && display.is_none()
+                                        && xid != 0
+                                        && std::env::var_os("PILOT_UIA_REMOTE_CONTROLS").as_deref()
+                                            == Some(std::ffi::OsStr::new("1"));
+                                    session.flat_forms = session.allow_uia_only
+                                        && std::env::var_os("PILOT_UIA_FLAT_FORMS").as_deref()
+                                            == Some(std::ffi::OsStr::new("1"));
                                     session.display = display;
                                     let _ = serve(socket, &token, &control, &mut session);
                                 })
@@ -190,6 +208,7 @@ impl Server {
                 revoke,
                 worker,
                 modes,
+                missing: Grace::default(),
             },
             uri,
         ))
@@ -197,14 +216,42 @@ impl Server {
 
     // WM_DISPLAYCHANGE can be delivered synchronously during a worker's mode
     // change. Never wait on that worker from the UI thread.
-    pub fn valid_display(&self) -> bool {
-        self.modes
-            .as_ref()
-            .is_none_or(|display| match display.try_lock() {
-                Ok(m) => m.current.verify().is_ok(),
-                Err(std::sync::TryLockError::WouldBlock) => true,
-                Err(_) => false,
-            })
+    pub fn display_state(&self) -> Result<Option<DesktopPause>> {
+        let Some(display) = &self.modes else {
+            return Ok(None);
+        };
+        match display.try_lock() {
+            Ok(m) => {
+                let state = m.current.verify();
+                if state != Err("display_changed") {
+                    self.missing.clear();
+                }
+                match state {
+                    Ok(()) => Ok(None),
+                    Err("desktop_access") => Ok(Some(DesktopPause::Access)),
+                    Err("desktop_unavailable") => Ok(Some(DesktopPause::Unavailable)),
+                    Err("display_probe" | "dpi_unavailable") => Ok(Some(DesktopPause::Display)),
+                    // Wait briefly for the same monitor, with capture and input
+                    // paused. Never silently retarget a different one.
+                    Err("display_changed") if !self.missing.expired(Instant::now()) => {
+                        Ok(Some(DesktopPause::Display))
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            Err(std::sync::TryLockError::WouldBlock) => Err("probe_busy"),
+            Err(_) => Err("display_changed"),
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.revoke.paused.load(Ordering::Acquire)
+    }
+
+    pub fn pause(&self, paused: bool) {
+        if !self.revoke.paused.swap(paused, Ordering::AcqRel) && paused {
+            self.revoke.disconnect();
+        }
     }
 
     pub fn stop(self) {
@@ -260,7 +307,7 @@ fn request(
 
 // Start one local frame while the viewer receives and decodes its predecessor.
 // No speculative response crosses the wire until its exact request arrives.
-type Grant = Option<(u64, (usize, usize), Instant)>;
+type Grant = Option<(u64, (usize, usize), Instant, Option<[usize; 5]>)>;
 struct Prepared {
     grant: Grant,
     cursor: Option<Value>,
@@ -318,6 +365,15 @@ fn serve(
     socket.set_nodelay(true)?;
     socket.set_write_timeout(Some(Duration::from_secs(8)))?;
     socket.set_read_timeout(Some(Duration::from_millis(150)))?;
+    serve_stream(socket, token, revoke, session)
+}
+
+fn serve_stream(
+    socket: impl Read + Write,
+    token: &str,
+    revoke: &Revocation,
+    session: &mut Connection,
+) -> std::io::Result<()> {
     let mut input = BufReader::new(socket);
     let mut timeout = Duration::from_secs(5);
     let pipeline = std::env::var_os("PILOT_PIPELINE").as_deref() != Some(std::ffi::OsStr::new("0"));
@@ -356,7 +412,7 @@ fn serve(
                             session.input.release();
                             session.last_frame = None;
                             session.core.reset();
-                            json!({"ok":false,"error":error})
+                            json!({"ok":false,"error":error,"desktop":session.display.is_some()})
                         });
                     if pipeline {
                         next = next_request(req, &reply);
@@ -443,13 +499,80 @@ impl LocalWindow {
     }
 }
 
+// The viewer only receives a per-connection change counter, never HWNDs or titles.
+fn desktop_focus() -> Option<[usize; 5]> {
+    use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetGUIThreadInfo(0, &mut info) }.ok()?;
+    if info.hwndActive.0.is_null() || info.hwndFocus.0.is_null() {
+        return None;
+    }
+    Some([
+        info.hwndActive.0 as usize,
+        info.hwndFocus.0 as usize,
+        info.hwndMenuOwner.0 as usize,
+        info.hwndCapture.0 as usize,
+        info.hwndMoveSize.0 as usize,
+    ])
+}
+
+// Report only the visible client area of the focused control, in the
+// same pixel space as the frame. No HWND, title or control text is sent.
+fn focus_rect(
+    focus: [usize; 5],
+    display: screen::Display,
+    w: usize,
+    h: usize,
+) -> Option<[usize; 4]> {
+    use windows::Win32::{
+        Foundation::{HWND, POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::GetClientRect,
+    };
+    let hwnd = HWND(focus[1] as *mut _);
+    let mut rect = RECT::default();
+    let mut origin = POINT::default();
+    unsafe {
+        GetClientRect(hwnd, &mut rect).ok()?;
+        if !ClientToScreen(hwnd, &mut origin).as_bool() {
+            return None;
+        }
+    }
+    let axis = |position: i32, extent: i32, offset: i32, span: i32, out: usize| {
+        if span <= 0 || extent <= 0 {
+            return None;
+        }
+        let start = i64::from(position) - i64::from(offset);
+        let span = i64::from(span);
+        let a = start.clamp(0, span) * out as i64 / span;
+        let b = ((start + i64::from(extent)).clamp(0, span) * out as i64 + span - 1) / span;
+        (b > a).then_some((a as usize, (b - a) as usize))
+    };
+    let (x, width) = axis(origin.x, rect.right, display.origin.0, display.size.0, w)?;
+    let (y, height) = axis(origin.y, rect.bottom, display.origin.1, display.size.1, h)?;
+    Some([x, y, width, height])
+}
+
 struct Connection {
+    /// A LocalSystem worker offers pixels and input, never UI Automation.
+    screen_only: bool,
+    allow_uia_only: bool,
+    flat_forms: bool,
+    uia_lease: bool,
     arbitration: Option<window::Arbitration>,
     capture: screen::Stream,
     display: Option<SharedDisplay>,
+    ai_display: Option<SharedDisplay>,
     generation: u64,
     lease: Option<u64>,
     last_frame: Grant,
+    guided_window: Option<Box<Connection>>,
+    required_focus: Option<[usize; 5]>,
+    focus: Option<[usize; 5]>,
+    focus_epoch: u64,
     last_cursor: Option<Value>,
     input: Input,
     xid: u32,
@@ -476,12 +599,21 @@ impl Drop for Connection {
 impl Connection {
     fn new(xid: u32, pin: Value, desktop: bool, writable: bool) -> Self {
         Self {
+            screen_only: false,
+            allow_uia_only: false,
+            flat_forms: false,
+            uia_lease: false,
             arbitration: None,
             capture: screen::Stream::default(),
             display: None,
+            ai_display: None,
             generation: 0,
             lease: None,
             last_frame: None,
+            guided_window: None,
+            required_focus: None,
+            focus: None,
+            focus_epoch: 0,
             last_cursor: None,
             input: Input::default(),
             xid,
@@ -495,8 +627,33 @@ impl Connection {
         }
     }
 
+    // A display password cannot authorize windows on other monitors.
+    fn allowed_window(&self, w: &Value) -> bool {
+        let Some(shared) = &self.ai_display else {
+            return true;
+        };
+        let Ok(modes) = shared.lock() else {
+            return false;
+        };
+        let d = modes.current;
+        let Ok([x, y, width, height]) = serde_json::from_value::<[i32; 4]>(w["rect"].clone())
+        else {
+            return false;
+        };
+        d.verify().is_ok()
+            && width > 0
+            && height > 0
+            && x >= d.origin.0
+            && y >= d.origin.1
+            && i64::from(x) + i64::from(width) <= i64::from(d.origin.0) + i64::from(d.size.0)
+            && i64::from(y) + i64::from(height) <= i64::from(d.origin.1) + i64::from(d.size.1)
+    }
+
     fn info(&self) -> Result<Value> {
         let current = window::info(self.xid)?;
+        if !self.allowed_window(&current) {
+            return Err("outside_scope");
+        }
         identity(&self.pin, &current)?;
         Ok(current)
     }
@@ -505,6 +662,9 @@ impl Connection {
         self.listed.clear();
         self.listed = if self.desktop {
             window::list()?
+                .into_iter()
+                .filter(|w| self.allowed_window(w))
+                .collect()
         } else {
             vec![self.info()?]
         };
@@ -514,6 +674,7 @@ impl Connection {
     }
 
     fn select(&mut self, req: &Value) -> Result<Value> {
+        self.uia_lease = false;
         self.core = Session::new(self.writable);
         let id = req["xid"]
             .as_u64()
@@ -531,6 +692,9 @@ impl Connection {
             return Err("outside_scope");
         };
         let actual = window::info(id)?;
+        if !self.allowed_window(&actual) {
+            return Err("outside_scope");
+        }
         identity(expected, &actual)?;
         if actual["fits"] != true {
             return Err("unsupported_window_size");
@@ -542,10 +706,30 @@ impl Connection {
         Ok(json!({"ok":true,"window":self.pin}))
     }
 
-    fn snapshot(&mut self, live: bool) -> Result<Value> {
+    // Only the remote host of a pinned window can opt in. An action inherits
+    // its observation mode, never a flag supplied by the action request.
+    fn begin_uia_request(&mut self, live: bool, req: &Value) -> bool {
+        let previous = std::mem::take(&mut self.uia_lease);
+        self.allow_uia_only
+            && !self.desktop
+            && !self.screen_only
+            && self.display.is_none()
+            && self.ai_display.is_none()
+            && self.arbitration.is_none()
+            && self.required_focus.is_none()
+            && self.xid != 0
+            && if live {
+                req["controls_only"] == true
+            } else {
+                previous
+            }
+    }
+
+    fn snapshot(&mut self, live: bool, flat: bool) -> Result<Value> {
         let current = self.info()?;
         let pid = current["pid"].as_u64().ok_or("window_changed")? as u32;
         let controls = match self.tree.as_mut() {
+            Some(tree) if flat => tree.flat_form(self.xid as i32 as isize, pid),
             Some(tree) => tree.snapshot(self.xid as i32 as isize, pid),
             None => Err("uia_unavailable"),
         };
@@ -559,6 +743,52 @@ impl Connection {
             return Err("unstable_window");
         }
         Ok(json!({"window":current,"controls":controls}))
+    }
+
+    fn inspect_foreground(
+        &mut self,
+        focus: [usize; 5],
+        shared: &SharedDisplay,
+        revoke: &Revocation,
+    ) -> Option<Value> {
+        if focus[2..] != [0, 0, 0] || !crate::desktop_apps::available() {
+            return None;
+        }
+        let xid = focus[0] as u32;
+        if xid as i32 as isize as usize != focus[0] {
+            return None;
+        }
+        let pin = window::info(xid).ok()?;
+        if pin["fits"] != true {
+            return None;
+        }
+        let mut child = Box::new(Self::new(xid, pin, false, true));
+        child.ai_display = Some(shared.clone());
+        child.required_focus = Some(focus);
+        child.generation = self.generation;
+        let result = child
+            .dispatch(
+                json!({"op":"live","controls_only":true,"base":null}),
+                revoke,
+            )
+            .ok()?;
+        if desktop_focus() != Some(focus) || result["ok"] != true {
+            return None;
+        }
+        self.guided_window = Some(child);
+        Some(result)
+    }
+
+    fn check_guided(&self) -> Result<()> {
+        if let Some(expected) = self.required_focus {
+            let shared = self.ai_display.as_ref().ok_or("display_changed")?;
+            if desktop_focus() != Some(expected)
+                || shared.lock().map_err(|_| "display_changed")?.generation != self.generation
+            {
+                return Err("focus_changed");
+            }
+        }
+        Ok(())
     }
 
     fn screen_frame(
@@ -578,7 +808,10 @@ impl Connection {
             self.input.release();
             self.last_frame = None;
         }
+        let guided = self.writable && !self.screen_only && req["guidedControls"] == true;
+        let old_window = self.guided_window.take();
         let mut accepted = None;
+        let mut app_error = None;
         if let Some(events) = req.get("input") {
             if !self.writable {
                 return Err("read_only");
@@ -588,11 +821,57 @@ impl Connection {
                 .filter(|e| (1..=8).contains(&e.len()))
                 .ok_or("invalid_input")?;
             accepted = Some(false);
-            if let Some((seq, source, time)) = self.last_frame.take()
+            if let Some((seq, source, time, prior_focus)) = self.last_frame.take()
                 && req["base"].as_u64() == Some(seq)
                 && time.elapsed() < Duration::from_secs(3)
             {
-                if events.iter().any(|e| e["kind"] == "resolution") {
+                let event = &events[0];
+                if event["kind"] == "control" {
+                    if !guided
+                        || stale
+                        || events.len() != 1
+                        || prior_focus.is_none()
+                        || prior_focus != desktop_focus()
+                        || !matches!(event["op"].as_str(), Some("invoke" | "set_text"))
+                    {
+                        return Err("invalid_input");
+                    }
+                    let mut child = old_window.ok_or("expired_frame")?;
+                    drop(modes);
+                    let result = child.dispatch(event.clone(), revoke);
+                    modes = shared.lock().map_err(|_| "display_changed")?;
+                    match result {
+                        Ok(r) if r["ok"] == true => accepted = Some(true),
+                        Err(
+                            reason @ ("stale_image" | "stale_controls" | "unstable_window"
+                            | "focus_changed"),
+                        ) => app_error = Some(reason),
+                        _ => {}
+                    }
+                } else if events.len() == 1
+                    && matches!(
+                        event["kind"].as_str(),
+                        Some("openApp" | "focusApp" | "runDialog")
+                    )
+                {
+                    revoke.check()?;
+                    display.verify()?;
+                    self.input.release();
+                    let app = event["app"].as_str().unwrap_or("");
+                    let result = if self.screen_only || !crate::desktop_apps::available() {
+                        Err("unsupported_input")
+                    } else {
+                        match event["kind"].as_str() {
+                            Some("openApp") => crate::desktop_apps::open(app)
+                                .then_some(())
+                                .ok_or("launch_failed"),
+                            Some("focusApp") => crate::desktop_apps::focus(app),
+                            _ => self.input.apply(event, source, display),
+                        }
+                    };
+                    accepted = Some(result.is_ok());
+                    app_error = result.err();
+                } else if events.iter().any(|e| e["kind"] == "resolution") {
                     self.input.release();
                     revoke.check()?;
                     if events.len() == 1 && modes.change(&events[0]) {
@@ -601,9 +880,37 @@ impl Connection {
                     }
                 } else {
                     accepted = Some(true);
-                    for e in events {
+                    let submit = events.len() > 1
+                        && events
+                            .last()
+                            .is_some_and(|v| v["kind"] == "key" && v["key"] == "enter")
+                        && events[..events.len() - 1]
+                            .iter()
+                            .all(|v| v["kind"] == "text");
+                    for (index, e) in events.iter().enumerate() {
                         revoke.check()?;
                         display.verify()?;
+                        let keyboard = matches!(
+                            e["kind"].as_str(),
+                            Some(
+                                "text"
+                                    | "key"
+                                    | "shortcut"
+                                    | "pasteText"
+                                    | "physical"
+                                    | "switchIme"
+                                    | "toggleIme"
+                            )
+                        );
+                        if (submit || (keyboard && prior_focus.is_some()))
+                            && (prior_focus.is_none() || desktop_focus() != prior_focus)
+                        {
+                            if index == 0 {
+                                app_error = Some("focus_changed");
+                            }
+                            accepted = Some(false);
+                            break;
+                        }
                         if self.input.apply(e, source, display).is_err() {
                             self.input.release();
                             accepted = Some(false);
@@ -621,6 +928,7 @@ impl Connection {
         // change invalidates the capture and its input grant.
         let current = modes.current;
         drop(modes);
+        let before = if self.writable { desktop_focus() } else { None };
         let (w, h, rgb, cursor, damage) = self.capture.read(
             current,
             req["hd"] == true,
@@ -644,11 +952,32 @@ impl Connection {
         reply["displayModes"] = packet;
         if self.writable {
             let seq = reply["video"]["seq"].as_u64().ok_or("capture_failed")?;
-            self.last_frame = Some((seq, (w, h), Instant::now()));
+            if !self.screen_only && crate::desktop_apps::available() {
+                reply["windowsApp"] = json!(crate::desktop_apps::foreground());
+            }
+            if let Some(reason) = app_error {
+                reply["appError"] = json!(reason);
+            }
             reply["control"] = json!(true);
             reply["instant"] = json!(true);
             reply["ime"] = json!(true);
             reply["winIme"] = json!(true);
+            reply["pasteText"] = json!(true);
+            let focus = before.filter(|v| Some(*v) == desktop_focus());
+            self.last_frame = Some((seq, (w, h), Instant::now(), focus));
+            if self.focus != focus || changed {
+                self.focus_epoch = self.focus_epoch.wrapping_add(1);
+                self.focus = focus;
+            }
+            if let Some(target) = focus {
+                if let Some(rect) = focus_rect(target, current, w, h) {
+                    reply["focusRect"] = json!(rect);
+                }
+                reply["focusEpoch"] = json!(self.focus_epoch);
+                if guided && let Some(tree) = self.inspect_foreground(target, &shared, revoke) {
+                    reply["guidedWindow"] = tree;
+                }
+            }
             reply["displayGeneration"] = json!(self.generation);
             if let Some(ok) = accepted {
                 reply["inputOk"] = json!(ok);
@@ -663,6 +992,25 @@ impl Connection {
 
     fn dispatch(&mut self, req: Value, revoke: &Revocation) -> Result<Value> {
         revoke.check()?;
+        if revoke.paused.load(Ordering::Acquire) {
+            return Err("desktop_unavailable");
+        }
+        if self.screen_only && req["op"] != "live" {
+            return Err("outside_scope");
+        }
+        if req["op"] == "password_ai"
+            && self.arbitration.is_none()
+            && self.lease.is_none()
+            && self.reads == 0
+        {
+            if let Some(display) = self.display.take() {
+                self.ai_display = Some(display);
+                self.desktop = true;
+            }
+            return Ok(
+                json!({"ok":true,"scope":if self.desktop{"desktop"}else{"single"},"writable":self.writable}),
+            );
+        }
         if let Some(display) = self.display.clone() {
             return self.screen_frame(display, &req, revoke);
         }
@@ -678,6 +1026,7 @@ impl Connection {
             Some("list_windows") => return self.list(),
             Some("select_window") => return self.select(&req),
             Some("focus_window") => {
+                self.uia_lease = false;
                 self.core = Session::new(self.writable);
                 if !self.writable {
                     return Err("read_only");
@@ -695,11 +1044,16 @@ impl Connection {
         if self.tree.is_none() {
             self.tree = Tree::new().ok();
         }
-        let before = self.snapshot(live)?;
+        let mut perf = ControlTimer::start(live);
+        let uia_only = self.begin_uia_request(live, &req);
+        let before = self.snapshot(live && !uia_only, uia_only && self.flat_forms)?;
+        if uia_only && before["window"]["fits"] != true {
+            return Err("unsupported_window_size");
+        }
+        perf.mark("tree1");
         revoke.check()?;
-        // Only explicitly opted-in local background sessions can issue
-        // control-only leases. Retain full pixel checks for all other paths.
-        let reply = if matches!(self.arbitration, Some(window::Arbitration::Background)) {
+        let reply = if uia_only || matches!(self.arbitration, Some(window::Arbitration::Background))
+        {
             let command = if live {
                 if req["controls_only"] != true {
                     return Err("outside_scope");
@@ -710,7 +1064,7 @@ impl Connection {
             };
             // A write already compares the full fresh snapshot with its
             // observation in Session, then Tree::act revalidates live ancestry.
-            if live && self.snapshot(false)? != before {
+            if live && !uia_only && self.snapshot(false, false)? != before {
                 return Err("unstable_window");
             }
             revoke.check()?;
@@ -721,10 +1075,15 @@ impl Connection {
             )?;
             if live {
                 reply["controls_only"] = json!(true);
+                if uia_only {
+                    self.uia_lease = true;
+                    reply["validation"] = json!("uia");
+                }
             }
             reply
         } else {
             let (width, height, mut rgb) = window::capture(self.xid)?;
+            perf.mark("capture");
             if !live {
                 // Frequent WM_PRINT calls can repeatedly sample the same caret
                 // phase. Wait a blink interval before requesting another image.
@@ -754,11 +1113,14 @@ impl Connection {
                 }
             }
             revoke.check()?;
-            let after = self.snapshot(live)?;
+            perf.mark("caret");
+            let after = self.snapshot(live, false)?;
+            perf.mark("tree2");
             self.reads += 1;
             let input = json!({"request":req,"state":&before,"after":after,"width":width,"height":height,"reads":self.reads,"damage":false});
             self.core.process(&input, &rgb, &mut |_, _| None)?
         };
+        perf.mark("core");
         if live {
             return Ok(reply);
         }
@@ -769,6 +1131,8 @@ impl Connection {
             return Err("unstable_window");
         }
         revoke.check()?;
+        self.check_guided()?;
+        perf.mark("check");
         self.tree.as_ref().ok_or("uia_unavailable")?.act(
             reply["id"].as_str().ok_or("invalid_action")?,
             reply["op"].as_str().ok_or("invalid_action")?,
@@ -776,19 +1140,78 @@ impl Connection {
             matches!(self.arbitration, Some(window::Arbitration::Background)),
             || {
                 revoke.check()?;
+                self.check_guided()?;
                 if let Some(a) = &self.arbitration {
                     a.check(self.xid)?;
                 }
                 Ok(())
             },
         )?;
+        perf.mark("act");
         Ok(json!({"ok":true}))
+    }
+}
+
+// Host-local, opt-in timing only. Do not log window names, values or frame tokens.
+struct ControlTimer(Option<(std::ffi::OsString, Instant, Value)>);
+impl ControlTimer {
+    fn start(read: bool) -> Self {
+        Self(
+            std::env::var_os("PILOT_UIA_TRACE")
+                .filter(|p| std::path::Path::new(p).is_absolute())
+                .map(|path| (path, Instant::now(), json!({"read":read}))),
+        )
+    }
+    fn mark(&mut self, stage: &str) {
+        if let Some((_, t, m)) = &mut self.0 {
+            m[stage] = json!(t.elapsed().as_micros());
+            *t = Instant::now();
+        }
+    }
+}
+impl Drop for ControlTimer {
+    fn drop(&mut self) {
+        if let Some((path, _, metrics)) = &self.0
+            && let Ok(mut f) = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(path)
+        {
+            let _ = writeln!(f, "{metrics}");
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_window_uia_mode_requires_opt_in_and_one_fresh_observation() {
+        let mut c = Connection::new(42, json!({}), false, true);
+        let read = json!({"op":"live","controls_only":true});
+        let write = json!({"op":"invoke","controls_only":true});
+        assert!(!c.begin_uia_request(true, &read));
+        c.allow_uia_only = true;
+        assert!(c.begin_uia_request(true, &read));
+        // A failed read never sets the lease. Action flags cannot authorize it.
+        assert!(!c.begin_uia_request(false, &write));
+        c.uia_lease = true;
+        assert!(c.begin_uia_request(false, &write));
+        assert!(!c.begin_uia_request(false, &write));
+        c.uia_lease = true;
+        assert!(!c.begin_uia_request(true, &json!({"op":"live"})));
+        assert!(!c.begin_uia_request(false, &write));
+        c.desktop = true;
+        assert!(!c.begin_uia_request(true, &read));
+        c.desktop = false;
+        c.screen_only = true;
+        assert!(!c.begin_uia_request(true, &read));
+        c.screen_only = false;
+        c.required_focus = Some([0; 5]);
+        assert!(!c.begin_uia_request(true, &read));
+    }
+
     #[test]
     #[ignore = "changes resolution; run only on an isolated test desktop with multiple modes"]
     fn isolated_mode_switch_and_disconnect() {
@@ -912,6 +1335,17 @@ mod tests {
         assert_eq!(s.dispatch(req.clone(), &revoke), Err("outside_scope"));
         s.desktop = true;
         assert_eq!(s.dispatch(req.clone(), &revoke), Err("window_not_listed"));
+        s.screen_only = true;
+        for op in [
+            "password_ai",
+            "list_windows",
+            "select_window",
+            "focus_window",
+            "invoke",
+            "set_text",
+        ] {
+            assert_eq!(s.dispatch(json!({"op":op}), &revoke), Err("outside_scope"));
+        }
         revoke.stop();
         assert_eq!(s.dispatch(req, &revoke), Err("stopped"));
     }
@@ -1316,4 +1750,18 @@ fn prepared_frame_tolerates_only_preview_hint_transitions() {
         assert!(!prepared_matches(normal.clone(), &changed));
         assert!(!prepared_matches(changed, &normal));
     }
+}
+
+/// One authenticated local service pipe, scoped to a fresh desktop lease.
+pub(crate) fn serve_pipe(
+    pipe: impl Read + Write,
+    writable: bool,
+    system: bool,
+) -> std::io::Result<()> {
+    let _desktop = crate::system::attach()?;
+    let display = screen::select(None).map_err(std::io::Error::other)?;
+    let mut session = Connection::new(0, Value::Null, false, writable);
+    session.screen_only = system;
+    session.display = Some(Arc::new(Mutex::new(screen::Modes::new(display))));
+    serve_stream(pipe, "local-pipe", &Revocation::default(), &mut session)
 }

@@ -44,6 +44,10 @@ enum PilotError: String, Error {
   private let entireDesktop: Bool
   private let remoteControl: Bool
   private var lastCursor: NSArray?
+  private var guidedWindow: LiveSession?
+  private var requiredFocus: MacDesktopFocus?
+  private var appFocus: MacDesktopFocus?
+  private var focusEpoch: UInt64 = 0
   private var previous: (seq: UInt64, width: Int, height: Int, time: TimeInterval)?
   private let writable: Bool
   private let scope: WindowScope?
@@ -54,13 +58,18 @@ enum PilotError: String, Error {
   private var stopped = false
 
   init(_ target: Target, write: Bool, scope: WindowScope? = nil, pixelsOnly: Bool = false,
-       remoteControl: Bool = false, entireDesktop: Bool = false) {
+       remoteControl: Bool = false, entireDesktop: Bool = false, nativeWindow: UInt32? = nil) {
+    if nativeWindow != nil {
+      followsAX = true
+      backgroundAX = false
+      stagesAX = nil
+    }
     self.entireDesktop = pixelsOnly && entireDesktop
     self.remoteControl = pixelsOnly && remoteControl
     self.pixelsOnly = pixelsOnly
     self.scope = pixelsOnly ? nil : scope
     writable = write && !pixelsOnly
-    current = ((try? target.info())?["xid"] as? NSNumber)?.uint32Value
+    current = nativeWindow ?? ((try? target.info())?["xid"] as? NSNumber)?.uint32Value
     self.target = target
     core = PilotCore(write: writable)
   }
@@ -98,10 +107,41 @@ enum PilotError: String, Error {
 
   private var viewers: [Int32: LiveSession] = [:]
 
-  // Only human LAN shares use this path. Each socket has independent image,
+  private var aiViewers: [Int32: LiveSession] = [:]
+  private var sharedBounds: CGRect?
+
+  private func inScope(_ row: Object) -> Bool {
+    guard let bounds = sharedBounds else { return true }
+    guard let r = row["rect"] as? [Int], r.count == 4, r[2] > 0, r[3] > 0 else { return false }
+    return bounds.contains(CGRect(x: r[0], y: r[1], width: r[2], height: r[3]))
+  }
+
+  // Each password AI stream gets its own selection, frame leases and control tree.
+  // Only human LAN shares use the pixel path. Each socket has independent image,
   // cursor, drag and sequence state. A closed fd is released before reuse.
   func view(_ fd: Int32, _ request: Object) async -> Object {
     guard pixelsOnly, !stopped else { return ["ok":false, "error":"stopped"] }
+    if request["op"] as? String == "password_ai" {
+      guard !displayPaused, request["locked"] as? Bool != true,
+        viewers[fd] == nil, aiViewers[fd] == nil else { return ["ok":false] }
+      let ai: LiveSession
+      if let screen = target as? DesktopTarget {
+        guard let copy = try? screen.forViewer() else { return ["ok":false] }
+        ai = LiveSession(copy, write: remoteControl, scope: DesktopWindows.scope)
+        ai.sharedBounds = screen.sharedBounds
+      } else {
+        ai = LiveSession(target, write: remoteControl)
+      }
+      aiViewers[fd] = ai
+      return ["ok":true, "scope": ai.scope?.name ?? "single", "writable":ai.writable]
+    }
+    if let ai = aiViewers[fd] {
+      guard !displayPaused, request["locked"] as? Bool != true else {
+        ai.stop()
+        return ["ok":false, "error":"stopped"]
+      }
+      return await ai.dispatch(request)
+    }
     if viewers[fd] == nil {
       guard !displayPaused else { return ["ok":false, "error":"unstable_window"] }
       let capture: Target
@@ -116,13 +156,18 @@ enum PilotError: String, Error {
     return await viewers[fd]!.dispatch(request)
   }
 
-  func removeViewer(_ fd: Int32) { viewers.removeValue(forKey: fd)?.stop() }
+  func removeViewer(_ fd: Int32) {
+    aiViewers.removeValue(forKey: fd)?.stop()
+    viewers.removeValue(forKey: fd)?.stop()
+  }
 
   func disconnect() {
     displayGeneration = UInt64.random(in: 1...UInt64.max)
     (target as? DesktopTarget)?.endCapture()
     core.clearSurface()
     lastCursor = nil
+    guidedWindow?.stop()
+    guidedWindow = nil
     previous = nil
     target.releaseInput()
   }
@@ -132,6 +177,7 @@ enum PilotError: String, Error {
 
   func pauseDisplay() {
     guard entireDesktop, !stopped, !displayPaused else { return }
+    for ai in aiViewers.values { ai.stop() }
     for viewer in viewers.values { viewer.pauseDisplay() }
     displayPaused = true
     disconnect()
@@ -182,11 +228,13 @@ enum PilotError: String, Error {
     }
     for viewer in viewers.values { viewer.stop() }
     viewers.removeAll()
+    for ai in aiViewers.values { ai.stop() }
+    aiViewers.removeAll()
     core.reset()
   }
 
   private func windows() throws -> Object {
-    let entries = try scope?.list() ?? [target.info()]
+    let entries = try (scope?.list() ?? [target.info()]).filter { inScope($0) }
     advertised.removeAll()
     for entry in entries {
       if let id = (entry["xid"] as? NSNumber)?.uint32Value { advertised[id] = entry }
@@ -214,7 +262,7 @@ enum PilotError: String, Error {
       candidate = target
     }
     let info = try candidate.info()
-    guard let rect = info["rect"] as? [Int], rect.count == 4,
+    guard inScope(info), let rect = info["rect"] as? [Int], rect.count == 4,
       (1...1600).contains(rect[2]), (1...1200).contains(rect[3])
     else { throw PilotError.unsupported_window_size }
     target = candidate
@@ -223,8 +271,31 @@ enum PilotError: String, Error {
     return ["ok": true, "window": info]
   }
 
-  // LAN viewing needs no AX snapshot or action token. The target's grab()
-  // still checks the pinned window identity and geometry around capture.
+  // A guided viewer may borrow a window lease for the current foreground
+  // window only. The regular window session checks pixels, identity and AX.
+  private func inspectForeground(_ focus: MacDesktopFocus, screen: DesktopTarget) async -> Object? {
+    guard let box = focus.bounds, screen.sharedBounds.contains(box),
+      box.width > 0, box.height > 0, box.width <= 1600, box.height <= 1200,
+      let windows = try? DesktopWindows.visible() else { return nil }
+    let matches = windows.filter { row in
+      guard row["pid"] as? Int32 == focus.pid, row["fits"] as? Bool == true,
+        let r = row["rect"] as? [Int], r.count == 4 else { return false }
+      return CGRect(x:r[0],y:r[1],width:r[2],height:r[3]) == box.integral
+    }
+    guard matches.count == 1, let row = matches.first, let id = row["xid"] as? UInt32,
+      let title = row["title"] as? String, !title.isEmpty,
+      let ax = try? AXTarget(pid:focus.pid,windowID:id,title:title), ax.ownsFocus(focus)
+    else { return nil }
+    let child = LiveSession(ax,write:true)
+    child.sharedBounds = screen.sharedBounds
+    child.requiredFocus = focus
+    let result = await child.dispatch(["op":"live","controls_only":true])
+    guard !stopped, result["ok"] as? Bool == true, focus.matches(MacDesktopFocus())
+    else { return nil }
+    guidedWindow = child
+    return result
+  }
+
   private func pixels(_ req: Object) async throws -> Object {
     guard req["op"] as? String == "live" else { throw PilotError.read_only }
     let hd = entireDesktop && req["hd"] as? Bool == true
@@ -236,7 +307,12 @@ enum PilotError: String, Error {
       needsFullFrame = true
     }
     target.setHD(hd, quality: quality)
+    let appControl = entireDesktop && remoteControl && req["appControl"] as? Bool == true &&
+      req["locked"] as? Bool != true && target is DesktopTarget
+    let guided = appControl && req["guidedControls"] as? Bool == true
+    var appError: String?
     var accepted: Bool?
+    var editedField = false
     if let input = req["input"] {
       guard remoteControl else { throw PilotError.read_only }
       let last = previous
@@ -251,10 +327,36 @@ enum PilotError: String, Error {
           let switching = events.contains { $0["kind"] as? String == "resolution" }
           guard !switching || (entireDesktop && !displayPaused && events.count == 1)
           else { throw PilotError.invalid_action }
-          for event in events {
+          for (index,event) in events.enumerated() {
             guard !stopped, let rect = try target.info()["rect"] as? [Int], rect.count == 4,
               rect[2] == last.width, rect[3] == last.height else { throw PilotError.stale_image }
-            if switching {
+            let kind = event["kind"] as? String ?? ""
+            let appAction = kind == "openApp" || kind == "focusApp"
+            if appControl && (appAction || ["key","text","pasteText","shortcut","physical"].contains(kind)) {
+              guard appFocus?.matches(MacDesktopFocus()) == true else {
+                if index == 0 { appError = "focus_changed" }
+                throw PilotError.stale_image
+              }
+            }
+            if kind == "control" {
+              guard guided, events.count == 1, let child = guidedWindow,
+                appFocus?.matches(MacDesktopFocus()) == true,
+                let op = event["op"] as? String, ["invoke","set_text"].contains(op)
+              else { appError = "focus_changed"; throw PilotError.stale_image }
+              let result = await child.dispatch(event)
+              guard result["ok"] as? Bool == true else {
+                if let error = result["error"] as? String,
+                  ["stale_image","stale_controls","unstable_window","focus_changed"].contains(error) {
+                  appError = error
+                }
+                throw PilotError.invalid_action
+              }
+              editedField = op == "set_text"
+            } else if appAction {
+              guard appControl && events.count == 1 else { throw PilotError.read_only }
+              appError = MacDesktopFocus.perform(event)
+              if appError != nil { throw PilotError.invalid_action }
+            } else if switching {
               guard let screen = target as? DesktopTarget, let onModeChange,
                 req["locked"] as? Bool != true else { throw PilotError.read_only }
               if try screen.switchMode(event, change: &modeChange) { onModeChange() }
@@ -269,6 +371,14 @@ enum PilotError: String, Error {
         } catch { accepted = false }
       }
     }
+    guidedWindow?.stop()
+    guidedWindow = nil
+    // The next inspection creates a new AXTarget, so the previous editor's
+    // settle deadline won't carry over to its first capture.
+    if editedField {
+      try await Task.sleep(nanoseconds: 420_000_000)
+      guard !stopped else { throw PilotError.stopped }
+    }
     if accepted == false { target.releaseInput() }
     let fast = hd && req["fastDesktop"] as? Bool == true
     if let screen = target as? DesktopTarget {
@@ -277,6 +387,7 @@ enum PilotError: String, Error {
       if !run && screen.continuous { screen.endCapture() }
       screen.continuous = run
     }
+    let before = appControl ? MacDesktopFocus() : nil
     let image = try await capture(hd: hd)
     guard !stopped else { throw PilotError.stopped }
     let uhd = hd && quality == 2160
@@ -303,6 +414,26 @@ enum PilotError: String, Error {
       previous = (seq.uint64Value, image.width, image.height, ProcessInfo.processInfo.systemUptime)
       reply["control"] = true
       if entireDesktop {
+        if appControl, let screen = target as? DesktopTarget {
+          let current = MacDesktopFocus()
+          reply["macApp"] = "other"
+          reply["appError"] = appError
+          if let current, current.matches(before) {
+            if !current.matches(appFocus) { focusEpoch &+= 1 }
+            appFocus = current
+            if let rect = current.rect(screen.sharedBounds, image.width, image.height) {
+              reply["macApp"] = current.name
+              if guided, let tree = await inspectForeground(current, screen:screen) {
+                reply["guidedWindow"] = tree
+                reply["focusEpoch"] = focusEpoch
+              }
+              if current.field != nil {
+                reply["focusEpoch"] = focusEpoch
+                reply["focusRect"] = rect
+              }
+            }
+          } else { appFocus = nil }
+        } else { appFocus = nil }
         reply["instant"] = true
         if req["nativeController"] as? Bool == true { reply["displayGeneration"] = displayGeneration }
         reply["ime"] = true
@@ -329,13 +460,15 @@ enum PilotError: String, Error {
   private var edited: [String:String] = [:]
   private var submittedAX = false
   private var pressedAX: [String] = []
+  private var previousPress: (state: Object, until: ContinuousClock.Instant)?
+  private var invocationCount = 0
   // Only local control sessions can opt into following newly revealed buttons.
-  private let followsAX = ProcessInfo.processInfo.environment["PILOT_AX_TRANSITIONS"] == "1"
-  private let stagesAX: [String]? = ProcessInfo.processInfo.environment["PILOT_FORM_STAGES"]
+  private var followsAX = ProcessInfo.processInfo.environment["PILOT_AX_TRANSITIONS"] == "1"
+  private var stagesAX: [String]? = ProcessInfo.processInfo.environment["PILOT_FORM_STAGES"]
     .flatMap { try? JSONDecoder().decode([String].self,from:Data($0.utf8)) }
   // HID counters reveal no key values. Foreground input cancels this task,
   // even if the user stops typing before model inference finishes.
-  private let backgroundAX = ProcessInfo.processInfo.environment["PILOT_AX_BACKGROUND"] == "1"
+  private var backgroundAX = ProcessInfo.processInfo.environment["PILOT_AX_BACKGROUND"] == "1"
   private var inputBaseline: [UInt32]?
   private func checkTakeover() throws {
     guard followsAX, writable, !backgroundAX else { return }
@@ -348,11 +481,12 @@ enum PilotError: String, Error {
   private let buttonBundle = ProcessInfo.processInfo.environment["PILOT_AX_BUTTON_BUNDLE"]
   private var axCold = true
   private var canPostButtons = false
+  private var lastUsedButtonKey = false
   private var formActionTimes: [Double] = []
   // AX access has already been checked by Local. Overlap the remaining
   // permission probes with read-only AX work. Join before returning any
   // controls or changing focus, without yielding the session to another call.
-  private final class Preflight: @unchecked Sendable {
+  final class Preflight: @unchecked Sendable {
     private let done = DispatchSemaphore(value: 0)
     private var allowed = false
 
@@ -369,13 +503,77 @@ enum PilotError: String, Error {
     }
   }
 
+  // One synchronous local operation. No callback to the caller between
+  // selection and dispatch. A new request always starts a new preflight.
+  func performNamed(_ req: Object) -> Object {
+    let after = req["after_label"] as? String
+    guard followsAX, writable, let name = req["name"] as? String, !name.isEmpty,
+      let action = req["action"] as? String,
+      (action == "invoke" && (req.count == 3 ||
+        (req.count == 4 && after.map { !$0.isEmpty && $0.unicodeScalars.count < 256 } == true))) ||
+      (action == "set_text" && req.count == 4 && req["value"] is String)
+    else { return ["ok":false,"error":"invalid_action"] }
+    // Start this step's event permission check in parallel with its AX
+    // observation. The result never survives this synchronous request.
+    let permission = action == "invoke" && !backgroundAX && buttonBundle != nil
+      ? Preflight { CGPreflightPostEventAccess() } : nil
+    for attempt in 0...1 {
+      let observation = dispatchAX(["op":"live","controls_only":true], phase: .select, selection: name, receipt: after, waitForLayout: attempt > 0)
+      guard observation["ok"] as? Bool == true else { return observation }
+      guard let frame = observation["frame"] as? String,
+        let controls = observation["controls"] as? [Object]
+      else { return ["ok":false,"error":"invalid_observation"] }
+      let matches = controls.filter {
+        $0["name"] as? String == name && ($0["actions"] as? [String])?.contains(action) == true
+      }
+      if matches.isEmpty {
+        guard attempt == 0, action == "invoke", lastUsedButtonKey, submittedAX
+        else { return ["ok":false,"error":"control_not_ready"] }
+        continue
+      }
+      guard matches.count == 1, let id = matches[0]["id"] as? String else {
+        return ["ok":false,"error":"ambiguous_control"]
+      }
+      var command: Object = ["op":action,"id":id,"frame":frame]
+      if action == "set_text" { command["value"] = req["value"] }
+      if let after {
+        // Only advance after a fresh, exact transition on a persistent label.
+        // Keep the HID baseline, window, lease and total step limit intact.
+        guard submittedAX, let press = previousPress, ContinuousClock.now < press.until,
+          let prior = press.state["controls"] as? [Object],
+          let rows = cachedAX?.0["controls"] as? [Object],
+          let ax = target as? AXTarget, ax.changedLabel(after, prior:prior.filter { $0["role"] as? String == "label" }, current:rows)
+        else { return ["ok":false,"error":"receipt_mismatch"] }
+        pressedAX.removeAll()
+      }
+      // Still consume the Rust lease, recheck takeover, edited values, window,
+      // focus and the selected AX reference. Never retry a dispatched action.
+      return dispatchAX(command, phase: .consume, selection: name, receipt: after, postProbe: permission)
+    }
+    return ["ok":false,"error":"control_not_ready"]
+  }
+
   func dispatchAX(_ req: Object) -> Object {
+    dispatchAX(req, phase: .standalone)
+  }
+
+  private enum AXPhase { case standalone, select, consume }
+
+  private func dispatchAX(_ req: Object, phase: AXPhase, selection: String? = nil, receipt: String? = nil, postProbe: Preflight? = nil, waitForLayout: Bool = false) -> Object {
     do {
       guard !stopped, LocalDisplay.unlocked(), let ax = target as? AXTarget,
         let op = req["op"] as? String else { throw PilotError.stopped }
       try checkTakeover()
-      let screen = Preflight { CGPreflightScreenCaptureAccess() }
-      let post = canPostButtons && op == "invoke" ? Preflight { CGPreflightPostEventAccess() } : nil
+      let screen = phase == .consume ? nil : Preflight { CGPreflightScreenCaptureAccess() }
+      // Start this second observation's preflight before waiting for a
+      // layout hint. Never carry permission between separate CLI requests.
+      if waitForLayout {
+        ax.waitForLayoutChange()
+        guard LocalDisplay.unlocked() else { throw PilotError.stopped }
+        try checkTakeover()
+      }
+      let post = canPostButtons && op == "invoke"
+        ? (postProbe ?? Preflight { CGPreflightPostEventAccess() }) : nil
       var command = req
       switch op {
       case "live" where req["controls_only"] as? Bool == true: command = ["op":"observe"]
@@ -405,32 +603,65 @@ enum PilotError: String, Error {
         let cold = axCold
         axCold = false
         if cold && followsAX && writable && !backgroundAX, let buttonBundle {
-          canPostButtons = ax.prepareButtonKeys(bundle: buttonBundle)
+          // Named steps already start a fresh posting permission probe
+          // before each button lookup. Do not request that permission on a
+          // field-only step. Eligibility alone never authorizes a key event.
+          canPostButtons = phase == .select
+            ? (!buttonBundle.isEmpty && ax.bundleID == buttonBundle)
+            : ax.prepareButtonKeys(bundle: buttonBundle)
         }
         if cold && !followsAX {
           _ = try ax.snapshot()
           RunLoop.current.run(until: Date(timeIntervalSinceNow:0.14))
         }
-        var first = try ax.snapshot()
-        var next = try ax.snapshot()
-        // A ready form needs no warm-up. Retry a cold, incomplete
-        // or changing AX tree once, still requiring two matching snapshots.
-        if cold && followsAX {
-          let ready = (first["controls"] as? [Object])?.contains {
-            ($0["actions"] as? [String])?.isEmpty == false
-          } ?? false
-          if !ready || !NSDictionary(dictionary:first).isEqual(to:next) {
-            RunLoop.current.run(until: Date(timeIntervalSinceNow:0.14))
-            first = try ax.snapshot()
-            next = try ax.snapshot()
+        let toolbarOnly = phase == .select && ProcessInfo.processInfo.environment["PILOT_AX_TOOLBAR_BUNDLE"] != nil
+        if toolbarOnly {
+          guard let bundle = ax.bundleID, !bundle.isEmpty,
+            bundle == ProcessInfo.processInfo.environment["PILOT_AX_TOOLBAR_BUNDLE"]
+          else { throw PilotError.invalid_action }
+        }
+        let baseline = receipt == nil || cold || phase != .select || !submittedAX ? nil : previousPress
+        if let baseline, ContinuousClock.now >= baseline.until {
+          return ["ok":false,"error":"receipt_mismatch"]
+        }
+        switch try ax.observations(toolbarOnly:toolbarOnly, named:selection, receipt:receipt, prior:baseline?.state) {
+        case .transition(let fresh):
+          state = fresh
+        case .pair(var first, var next):
+          // A transition during a named lookup can leave A != B. Try B,C
+          // inside this read rather than starting another full request. Require
+          // the same window, two equal complete snapshots and a fresh focus
+          // check. No retry here can execute an action.
+          var stable = NSDictionary(dictionary:first).isEqual(to:next)
+          if phase == .select && !stable {
+            guard let before = first["window"] as? Object, let after = next["window"] as? Object,
+              NSDictionary(dictionary:before).isEqual(to:after) else { throw PilotError.unstable_window }
+            first = next
+            next = try ax.namedSnapshot(selection, toolbarOnly: toolbarOnly)
+            stable = NSDictionary(dictionary:first).isEqual(to:next)
           }
+          // A ready form needs no warm-up. Retry a cold, incomplete
+          // or changing AX tree once, still requiring two matching snapshots.
+          if cold && followsAX {
+            let ready = (first["controls"] as? [Object])?.contains {
+              ($0["actions"] as? [String])?.isEmpty == false
+            } ?? false
+            if !ready || !stable {
+              RunLoop.current.run(until: Date(timeIntervalSinceNow:0.14))
+              guard case let .pair(left,right) = try ax.observations(toolbarOnly:toolbarOnly, named:selection)
+              else { throw PilotError.unstable_window }
+              (first,next) = (left,right)
+              stable = NSDictionary(dictionary:first).isEqual(to:next)
+            }
+          }
+          if phase != .select && canPostButtons && submittedAX && !stable {
+            first = next
+            next = try ax.snapshot()
+            stable = NSDictionary(dictionary:first).isEqual(to:next)
+          }
+          guard stable else { throw PilotError.unstable_window }
+          state = first
         }
-        if canPostButtons && submittedAX && !NSDictionary(dictionary:first).isEqual(to:next) {
-          first = next
-          next = try ax.snapshot()
-        }
-        guard NSDictionary(dictionary:first).isEqual(to:next) else { throw PilotError.unstable_window }
-        state = first
         if followsAX || !submittedAX || pressedAX.count < (stagesAX?.count ?? 0) {
           cachedAX = (state,.now.advanced(by:.seconds(2)))
         }
@@ -442,8 +673,15 @@ enum PilotError: String, Error {
         guard let window = state["window"] as? Object else {throw PilotError.expired_frame}
         try ax.checkWindow(window, background: backgroundAX)
       }
-      guard screen.result() else { throw AXTarget.Failure.screen_recording_denied }
-      var reply = try core.processAX(["request":command, "state":state])
+      if let screen, !screen.result() { throw AXTarget.Failure.screen_recording_denied }
+      // Only the synchronous named path has no caller between observe and
+      // consume. Keep the complete fresh tree for transition guards,
+      // but serialize just the window and ALL same-name rows for its lease.
+      var leaseState = state
+      if phase != .standalone, let selection, let rows = state["controls"] as? [Object] {
+        leaseState["controls"] = rows.filter { $0["name"] as? String == selection }
+      }
+      var reply = try core.processAX(["request":command, "state":leaseState])
       if op == "live" {
         if submittedAX && !formActionTimes.isEmpty && !followsAX {
           fputs("form_native_ms=\(formActionTimes)\n", stderr)
@@ -463,6 +701,11 @@ enum PilotError: String, Error {
         try ax.checkField(field,value:text)
       }
       if op == "invoke" {
+        previousPress = nil
+        if followsAX {
+          guard invocationCount < 8 else { throw PilotError.invalid_action }
+          invocationCount += 1
+        }
         guard followsAX || !edited.isEmpty || submittedAX else { throw PilotError.invalid_action }
         if followsAX || stagesAX != nil {
           guard pressedAX.count < 8,
@@ -490,8 +733,11 @@ enum PilotError: String, Error {
         try ax.checkField(id, value: expected)
         return ["ok":true, "verified":true]
       }
-      if let post, ax.nativeButton(id), post.result() {
-        try ax.pressForeground(id) {
+      let toggle = phase == .consume && op == "invoke" && canPostButtons
+        && ProcessInfo.processInfo.environment["PILOT_AX_TOGGLE_KEYS"] == "1" && ax.nativeToggle(id)
+      let usingKey = post.map { (toggle || ax.nativeButton(id)) && $0.result() } ?? false
+      if usingKey {
+        try ax.pressForeground(id, toggle: toggle) {
           try ax.checkWindow(window)
           try checkTakeover()
         }
@@ -502,7 +748,14 @@ enum PilotError: String, Error {
         try ax.act(id, op: op, value: reply["value"] as? String, pixels: false, background: backgroundAX)
       }
       if submittedAX { edited.removeAll() }
+      lastUsedButtonKey = usingKey && !toggle
       formActionTimes.append((ProcessInfo.processInfo.systemUptime - started) * 1000)
+      if phase == .consume && op == "invoke" {
+        if !usingKey {
+          previousPress = (state, .now.advanced(by:.seconds(2)))
+        }
+        return ["ok":true,"via":toggle && usingKey ? "toggle_key" : (usingKey ? "focused_key" : "ax_press")]
+      }
       return ["ok": true]
     } catch {
       core.reset()
@@ -529,19 +782,39 @@ enum PilotError: String, Error {
       default: throw PilotError.invalid_action
       }
       let before = try target.snapshot()
-      let image = try await target.grab()
+      guard inScope(before["window"] as? Object ?? [:]) else { throw PilotError.stopped }
+      var image = try await target.grab()
       guard !stopped else { throw PilotError.stopped }
+      let focusedText = (before["controls"] as? [Object])?.contains {
+        $0["focused"] as? Bool == true && ["text","text-area"].contains($0["role"] as? String ?? "")
+      } == true
+      if let requiredFocus, focusedText, req["op"] as? String != "live" {
+        // Wait up to one blink for a fresh matching image, without sending
+        // the action or changing the comparison baseline.
+        for _ in 0..<8 {
+          guard try core.differsFromCachedImage(image) else { break }
+          try await Task.sleep(nanoseconds: 120_000_000)
+          guard !stopped, LocalDisplay.unlocked(), requiredFocus.matches(MacDesktopFocus())
+          else { return ["ok":false, "error":"focus_changed"] }
+          image = try await target.grab()
+          guard !stopped else { throw PilotError.stopped }
+        }
+      }
       let after = try target.snapshot()
+      guard inScope(after["window"] as? Object ?? [:]) else { throw PilotError.stopped }
       reads += 1
       let reply = try core.process(
         image,
         [
           "request": req, "state": before, "after": after, "reads": reads, "damage": false,
-        ])
+        ], reuseSurface: requiredFocus != nil && focusedText && req["op"] as? String == "live")
       guard reply["execute"] as? Bool == true else { return reply }
       guard reply["ok"] as? Bool == true, let id = reply["id"] as? String,
         let op = reply["op"] as? String
       else { throw PilotError.invalid_action }
+      if let requiredFocus, !requiredFocus.matches(MacDesktopFocus()) || !LocalDisplay.unlocked() {
+        return ["ok":false,"error":"focus_changed"]
+      }
       try target.act(id, op: op, value: reply["value"] as? String)
       return ["ok": true]
     } catch {

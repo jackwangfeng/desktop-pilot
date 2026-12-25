@@ -95,16 +95,65 @@ fn concept(label: &str) -> String {
     .into()
 }
 
+// Only the operator supplies the glossary. Each normalized concept belongs
+// to one group, and distinct built-in concepts can never be combined.
+pub(super) fn aliases(groups: &[Vec<String>]) -> Result<BTreeMap<String, String>> {
+    if !(1..=32).contains(&groups.len()) {
+        return Err("invalid_field_aliases");
+    }
+    let mut map = BTreeMap::new();
+    for group in groups {
+        if !(2..=8).contains(&group.len()) {
+            return Err("invalid_field_aliases");
+        }
+        let mut known = false;
+        for label in group {
+            if label.trim().is_empty() || label.len() > 256 || label.chars().any(char::is_control) {
+                return Err("invalid_field_aliases");
+            }
+            let key = concept(label);
+            if matches!(
+                key.as_str(),
+                "city"
+                    | "country"
+                    | "company"
+                    | "team"
+                    | "department"
+                    | "full name"
+                    | "email"
+                    | "postal code"
+                    | "phone"
+                    | "draft"
+                    | "destination"
+            ) {
+                if known {
+                    return Err("invalid_field_aliases");
+                }
+                known = true;
+            }
+            if map.insert(key, concept(&group[0])).is_some() {
+                return Err("invalid_field_aliases");
+            }
+        }
+    }
+    Ok(map)
+}
+
 pub(super) fn discover(
     dir: &Path,
     task: &Task,
     scope: Scope,
     anchor: (String, String),
     obs: &Observation,
+    aliases: &BTreeMap<String, String>,
 ) -> Result<Skill> {
+    let resolve = |label: &str| {
+        let key = concept(label);
+        aliases.get(&key).cloned().unwrap_or(key)
+    };
     let mut targets = BTreeMap::new();
     for name in &task.allow.set_text {
-        if targets.insert(concept(name), name).is_some() {
+        if targets.insert(resolve(name), name).is_some() {
             return Err("ambiguous_transfer");
         }
     }
@@ -134,7 +183,7 @@ pub(super) fn discover(
             let StepSpec::SetText { name, .. } = step else {
                 return Ok(None);
             };
-            let Some(&to) = targets.get(&concept(name)) else {
+            let Some(&to) = targets.get(&resolve(name)) else {
                 return Ok(None);
             };
             if !used.insert(to) {
@@ -153,4 +202,27 @@ pub(super) fn discover(
     }
     let (skill, mapping) = candidates.pop().ok_or("no_matching_form")?;
     adapt(skill, mapping, task, scope, anchor, obs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aliases_cannot_merge_or_overlap() {
+        for groups in [
+            vec![],
+            vec![vec!["A"]],
+            vec![vec!["Country", "城市"]],
+            vec![vec!["City", "  CITY"]],
+            vec![vec!["City", "area"], vec!["Area", "x"]],
+            vec![vec!["A", "x\ny"]],
+        ] {
+            let groups: Vec<Vec<String>> = groups
+                .into_iter()
+                .map(|g| g.into_iter().map(String::from).collect())
+                .collect();
+            assert_eq!(aliases(&groups).unwrap_err(), "invalid_field_aliases");
+        }
+    }
 }

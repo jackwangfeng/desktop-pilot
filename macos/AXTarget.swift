@@ -24,25 +24,90 @@ import ScreenCaptureKit
   private let windowID: CGWindowID
   private let title: String
   private let app: AXUIElement
+  private var pinnedSubtitle: String?
   private let root: AXUIElement
   private var items: [String: Item] = [:]
 
-  init(pid: pid_t, windowID: CGWindowID, title: String) throws {
+  // Short-lived: one WindowServer query per bind, after permission.
+  // AX handshakes can proceed while WindowServer enumerates the windows.
+  private final class WindowLookup: @unchecked Sendable {
+    private let done = DispatchSemaphore(value: 0)
+    private var result: CFArray?
+    private var allowed = false
+
+    init(_ probe: LiveSession.Preflight?) {
+      DispatchQueue.global(qos: .userInitiated).async { [self] in
+        allowed = probe?.result() ?? CGPreflightScreenCaptureAccess()
+        if allowed {
+          result = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID)
+        }
+        done.signal()
+      }
+    }
+
+    func take() throws -> CFArray {
+      done.wait()
+      guard allowed else { throw Failure.screen_recording_denied }
+      guard let result else { throw Failure.window_changed }
+      return result
+    }
+  }
+
+  init(pid: pid_t, windowID: CGWindowID, title: String, requireDesktopWindow: Bool = false, screenProbe: LiveSession.Preflight? = nil) throws {
     guard AXIsProcessTrusted() else { throw Failure.accessibility_denied }
-    guard CGPreflightScreenCaptureAccess() else { throw Failure.screen_recording_denied }
+    let lookup = requireDesktopWindow ? WindowLookup(screenProbe) : nil
+    let screen = requireDesktopWindow ? nil : LiveSession.Preflight { CGPreflightScreenCaptureAccess() }
     self.pid = pid
     processStarted = NSRunningApplication(processIdentifier: pid)?.launchDate.map {
       Int64($0.timeIntervalSince1970 * 1_000_000)
-    }
+    } ?? Self.processBirth(pid)
     self.windowID = windowID
     self.title = title
     let app = AXUIElementCreateApplication(pid)
     self.app = app
     AXUIElementSetMessagingTimeout(app, 0.5)
-    root = try Self.match(app, pid, windowID, title)
+    // Overlap the first AX handshake with permission discovery. Only request
+    // opaque window references here. Match titles and geometry after consent.
+    let windows = Self.read(app, "AXWindows") as? [AXUIElement]
+    if let screen, !screen.result() { throw Failure.screen_recording_denied }
+    let listing = try lookup?.take()
+    // Some single-window utilities expose a view subtitle only through AX.
+    // Pin it exactly, only for explicit toolbar lookups on non-documents.
+    var subtitle: String?
+    if requireDesktopWindow, let scope = ProcessInfo.processInfo.environment["PILOT_AX_TOOLBAR_BUNDLE"],
+      !scope.isEmpty, NSRunningApplication(processIdentifier:pid)?.bundleIdentifier == scope,
+      let windows, windows.count == 1, let only = windows.first,
+      let label = Self.read(only,"AXTitle") as? String, !title.isEmpty, label.hasPrefix(title + " – ") {
+      var doc: CFTypeRef?
+      let status = AXUIElementCopyAttributeValue(only,"AXDocument" as CFString,&doc)
+      if status == .attributeUnsupported || status == .noValue { subtitle = label }
+    }
+    pinnedSubtitle = subtitle
+    root = try Self.match(app, pid, windowID, title, desktop: requireDesktopWindow, initial: windows,
+                          listing: listing, subtitle:subtitle)
   }
 
-  private static func read(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+  // LaunchServices sometimes omits the launch date for long-lived agents.
+  // Require a verified creation time even then. Never identify by PID alone.
+  private static func processBirth(_ pid: pid_t) -> Int64? {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+      info.pbi_pid == pid, info.pbi_start_tvsec > 0 else { return nil }
+    return Int64(info.pbi_start_tvsec) * 1_000_000 + Int64(info.pbi_start_tvusec)
+  }
+
+  func ownsFocus(_ focus: MacDesktopFocus) -> Bool {
+    guard let window = focus.window else { return false }
+    return pid == focus.pid && CFEqual(root,window)
+  }
+
+  func sameWindow(as other: AXTarget) -> Bool {
+    pid == other.pid && windowID == other.windowID && title == other.title &&
+      (processStarted == nil || processStarted == other.processStarted) && CFEqual(root, other.root)
+  }
+
+  static func read(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(node, key as CFString, &value) == .success else {
       return nil
@@ -50,8 +115,12 @@ import ScreenCaptureKit
     return value
   }
 
-  private static func rect(_ node: AXUIElement) -> CGRect? {
-    rect(read(node, "AXPosition"), read(node, "AXSize"))
+  static func rect(_ node: AXUIElement) -> CGRect? {
+    var pair: CFArray?
+    if AXUIElementCopyMultipleAttributeValues(node, ["AXPosition","AXSize"] as CFArray, [], &pair) == .success,
+      let values = pair as? [AnyObject], values.count == 2,
+      let frame = rect(values[0], values[1]) { return frame }
+    return rect(read(node, "AXPosition"), read(node, "AXSize"))
   }
 
   private static func rect(_ position: CFTypeRef?, _ dimensions: CFTypeRef?) -> CGRect? {
@@ -73,19 +142,20 @@ import ScreenCaptureKit
     [Int(box.minX), Int(box.minY), Int(box.width), Int(box.height)]
   }
 
-  private static func match(_ app: AXUIElement, _ pid: pid_t, _ wid: CGWindowID, _ title: String)
+  private static func match(_ app: AXUIElement, _ pid: pid_t, _ wid: CGWindowID, _ title: String, desktop: Bool = false, initial: [AXUIElement]? = nil, listing: CFArray? = nil, subtitle: String? = nil)
     throws -> AXUIElement
   {
     guard
-      let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
+      let windows = (listing ?? CGWindowListCopyWindowInfo(desktop ? [.optionOnScreenOnly, .excludeDesktopElements] : .optionOnScreenOnly, kCGNullWindowID))
         as? [[String: Any]],
       let selected = windows.first(where: { $0["kCGWindowNumber"] as? UInt32 == wid }),
       selected["kCGWindowOwnerPID"] as? Int32 == pid,
+      !desktop || (pid > 0 && pid != getpid() && wid > 0 && selected["kCGWindowLayer"] as? Int == 0),
       (selected["kCGWindowName"] as? String ?? "") == title,
       let bounds = selected["kCGWindowBounds"] as? NSDictionary,
       let box = CGRect(dictionaryRepresentation: bounds),
       box.width > 0, box.height > 0, box.width * box.height <= 16_777_216,
-      let candidates = read(app, "AXWindows") as? [AXUIElement]
+      let candidates = initial ?? (read(app, "AXWindows") as? [AXUIElement])
     else { throw Failure.window_changed }
     let same = windows.filter {
       $0["kCGWindowOwnerPID"] as? Int32 == pid && ($0["kCGWindowName"] as? String ?? "") == title
@@ -95,16 +165,24 @@ import ScreenCaptureKit
       && !title.isEmpty
     let matches = candidates.filter {
       let label = read($0, "AXTitle") as? String ?? ""
+      if let subtitle {
+        return candidates.count == 1 && label == subtitle && rect($0) == box.integral
+      }
       let decorated = chrome && (label == title + " - Google Chrome"
         || label.hasPrefix(title + " - Google Chrome - "))
-      return (label == title || decorated) && rect($0) == box.integral
+      // Document windows can append a localized page counter to AXTitle.
+      // Only accept the suffix with an independent exact document basename.
+      let documentTitle = !title.isEmpty && label.hasPrefix(title + " – ")
+        && (read($0,"AXDocument") as? String).flatMap { URL(string:$0) }
+          .map { $0.isFileURL && $0.lastPathComponent == title } == true
+      return (label == title || decorated || documentTitle) && rect($0) == box.integral
     }
     guard same.count == 1, matches.count == 1 else { throw Failure.ambiguous_window }
     return matches[0]
   }
 
   private func bounds() throws -> CGRect {
-    let current = try Self.match(app, pid, windowID, title)
+    let current = try Self.match(app, pid, windowID, title, subtitle:pinnedSubtitle)
     guard CFEqual(current, root), let box = Self.rect(root) else { throw Failure.window_changed }
     return box
   }
@@ -147,10 +225,19 @@ import ScreenCaptureKit
     metadata(try bounds())
   }
 
+  // A background sharing agent cannot always activate another application
+  // directly. Use the same authorized accessibility session as AXRaise.
+  static func activate(_ running: NSRunningApplication, node: AXUIElement) -> Bool {
+    guard !running.isTerminated else { return false }
+    return running.isActive ||
+      AXUIElementSetAttributeValue(node, "AXFrontmost" as CFString, kCFBooleanTrue) == .success ||
+      running.activate(options: [])
+  }
+
   func focus() throws {
     _ = try bounds()
     guard let running = NSRunningApplication(processIdentifier: pid), !running.isTerminated,
-      running.isActive || running.activate(options: [])
+      Self.activate(running, node: app)
     else { throw Failure.action_failed }
     _ = try bounds()
     guard AXUIElementPerformAction(root, "AXRaise" as CFString) == .success else {
@@ -170,22 +257,47 @@ import ScreenCaptureKit
     throw Failure.action_failed
   }
 
+  private static func publicIdentity(_ node: AXUIElement) -> (String, CFTypeRef?)? {
+    let keys = ["AXRole","AXSubrole","AXProtectedContent","AXHidden","AXWindow"]
+    var raw: CFArray?
+    if AXUIElementCopyMultipleAttributeValues(node, keys as CFArray, [], &raw) == .success,
+      let values = raw as? [AnyObject], values.count == keys.count {
+      guard let kind = values[0] as? String, kind != "AXSecureTextField",
+        publicAttributes(values[1...3]) else { return nil }
+      // Missing owners may only contribute passive rows, never actions.
+      let owner = values[4]
+      if CFGetTypeID(owner) == AXValueGetTypeID() {
+        var error = AXError.failure
+        guard AXValueGetValue(owner as! AXValue, .axError, &error),
+          error == .noValue || error == .attributeUnsupported else { return nil }
+        return (kind, nil)
+      }
+      return (kind, owner)
+    }
+    guard let kind = read(node,"AXRole") as? String, isPublic(node,kind) else {return nil}
+    return (kind, read(node,"AXWindow"))
+  }
+
+  private static func publicAttributes(_ values: ArraySlice<AnyObject>) -> Bool {
+    for (index, value) in values.enumerated() {
+      if CFGetTypeID(value) == AXValueGetTypeID() {
+        var error = AXError.failure
+        guard AXValueGetValue(value as! AXValue, .axError, &error),
+          error == .attributeUnsupported || error == .noValue else { return false }
+      } else if index == 0 {
+        guard let role = value as? String, role != "AXSecureTextField" else { return false }
+      } else if value as? Bool != false { return false }
+    }
+    return true
+  }
+
   private static func isPublic(_ node: AXUIElement, _ kind: String) -> Bool {
     if kind == "AXSecureTextField" { return false }
     let keys = ["AXSubrole", "AXProtectedContent", "AXHidden"]
     var raw: CFArray?
     if AXUIElementCopyMultipleAttributeValues(node, keys as CFArray, [], &raw) == .success,
       let values = raw as? [AnyObject], values.count == keys.count {
-      for (index, value) in values.enumerated() {
-        if CFGetTypeID(value) == AXValueGetTypeID() {
-          var error = AXError.failure
-          guard AXValueGetValue(value as! AXValue, .axError, &error),
-            error == .attributeUnsupported || error == .noValue else { return false }
-        } else if index == 0 {
-          guard let role = value as? String, role != "AXSecureTextField" else { return false }
-        } else if value as? Bool != false { return false }
-      }
-      return true
+      return publicAttributes(values[...])
     }
     for key in keys {
       var value: CFTypeRef?
@@ -223,9 +335,10 @@ import ScreenCaptureKit
 
   // Read metadata in one IPC after checking protected content. Never ask
   // for a text editor's value or fetch unbounded children in this batch.
-  private static func metadataFields(_ node: AXUIElement) -> [String: CFTypeRef] {
-    let keys = ["AXPosition", "AXSize", "AXTitle", "AXDescription",
+  private static func metadataFields(_ node: AXUIElement, includeValue: Bool = false) -> [String: CFTypeRef] {
+    var keys = ["AXPosition", "AXSize", "AXTitle", "AXDescription",
                 "AXPlaceholderValue", "AXEnabled", "AXFocused"]
+    if includeValue { keys.append("AXValue") }
     var raw: CFArray?
     if AXUIElementCopyMultipleAttributeValues(node, keys as CFArray, [], &raw) == .success,
        let values = raw as? [AnyObject], values.count == keys.count {
@@ -236,12 +349,91 @@ import ScreenCaptureKit
     })
   }
 
+  // NSTextView may omit AXEnabled. Never override false or a transient error.
+  private func enabled(_ node: AXUIElement, _ kind: String, _ fields: [String:CFTypeRef]) -> Bool {
+    if let value = fields["AXEnabled"] as? Bool { return value }
+    guard nativeOnly, kind == "AXTextArea" else { return false }
+    var explicit: CFTypeRef?
+    var writable = DarwinBoolean(false)
+    return AXUIElementCopyAttributeValue(node, "AXEnabled" as CFString, &explicit) == .attributeUnsupported
+      && AXUIElementIsAttributeSettable(node, "AXValue" as CFString, &writable) == .success
+      && writable.boolValue
+  }
+
+  private func editorID(_ node: AXUIElement, _ kind: String) -> String? {
+    guard nativeOnly, kind == "AXTextArea" else { return nil }
+    return Self.read(node, "AXIdentifier") as? String
+  }
+
   func snapshot() throws -> Object { try snapshot(document: nil) }
 
-  private func snapshot(document: AXUIElement?) throws -> Object {
+  enum Observation {
+    case transition(Object)
+    case pair(Object, Object)
+  }
+
+  // An explicit receipt can advance a static keypad without a second full
+  // traversal. Always walk the entire current tree, including duplicate names.
+  // Anything beyond one changed label goes through normal stabilization.
+  func observations(toolbarOnly: Bool, named: String?, receipt: String? = nil,
+                    prior: Object? = nil) throws -> Observation {
     let box = try bounds()
+    let first = try snapshot(document:nil, pinned:box, toolbarOnly:toolbarOnly, named:named)
+    guard Self.rect(root) == box else { throw Failure.window_changed }
+    if nativeOnly, !toolbarOnly, let prior, let receipt, let named,
+      let id = stableButton(prior:prior, current:first, receipt:receipt, name:named),
+      let button = items[id] {
+      try validateReference(button)
+      guard try bounds() == box else { throw Failure.window_changed }
+      return .transition(first)
+    }
+    let next = try snapshot(document:nil, pinned:box, toolbarOnly:toolbarOnly, named:named)
+    guard try bounds() == box else { throw Failure.window_changed }
+    return .pair(first,next)
+  }
+
+  private func stableButton(prior: Object, current: Object, receipt: String, name: String) -> String? {
+    guard let oldWindow = prior["window"] as? Object, let window = current["window"] as? Object,
+      NSDictionary(dictionary:oldWindow).isEqual(to:window),
+      let old = prior["controls"] as? [Object], let rows = current["controls"] as? [Object],
+      old.count == rows.count else { return nil }
+    var button: String?
+    var changed = false
+    for (before,row) in zip(old,rows) {
+      var a = before, b = row
+      // The action list is projected onto this request's name. Check the
+      // target's current capability and reference instead of reusing it.
+      a.removeValue(forKey:"actions")
+      b.removeValue(forKey:"actions")
+      if row["role"] as? String == "label", row["name"] as? String == receipt {
+        guard !changed, before["name"] as? String != receipt else { return nil }
+        changed = true
+        for key in ["name","rect"] {
+          a.removeValue(forKey:key)
+          b.removeValue(forKey:key)
+        }
+      }
+      guard NSDictionary(dictionary:a).isEqual(to:b) else { return nil }
+      if row["name"] as? String == name {
+        guard button == nil, row["role"] as? String == "push-button",
+          row["actions"] as? [String] == ["invoke"], let id = row["id"] as? String else { return nil }
+        button = id
+      }
+    }
+    return changed ? button : nil
+  }
+
+  func namedSnapshot(_ name: String?, toolbarOnly: Bool) throws -> Object {
+    try snapshot(document:nil, toolbarOnly:toolbarOnly, named:name)
+  }
+
+  private func snapshot(document: AXUIElement?, pinned: CGRect? = nil, toolbarOnly: Bool = false, named: String? = nil) throws -> Object {
+    if pinnedSubtitle != nil && !toolbarOnly { throw Failure.invalid_action }
+    let box = try pinned ?? bounds()
+    observedChildren = nil
     var next: [String: Item] = [:]
     var rows: [Object] = []
+    var hasAction = false
     var pending: [(AXUIElement, String?, Int, Int)] = [(document ?? root, nil, 0, 0)]
     let limit = document == nil ? 512 : 4096
     var visited = 0
@@ -252,10 +444,9 @@ import ScreenCaptureKit
       guard visited <= limit, depth <= (document == nil ? 24 : 64) else { throw Failure.tree_limit }
       var owner: pid_t = 0
       guard AXUIElementGetPid(node, &owner) == .success, owner == pid,
-        let kind = Self.read(node, "AXRole") as? String, Self.isPublic(node, kind)
+        let (kind,ownerWindow) = Self.publicIdentity(node)
       else { continue }
       if nativeOnly && kind == "AXWebArea" { throw Failure.unsupported_browser }
-      let ownerWindow = Self.read(node, "AXWindow")
       if parent != nil {
         if let window = ownerWindow, !CFEqual(window, root) { continue }
         if kind == "AXWindow" { continue }
@@ -279,15 +470,38 @@ import ScreenCaptureKit
       }
       // Descendants of a web editor may contain its value as AXStaticText.
       let skip = document != nil && (kind == "AXTextField" || kind == "AXTextArea" || (kind == "AXWebArea" && depth > 0))
-      let children = skip ? [] : try Self.children(node, budget: limit - visited - pending.count)
+      var children = skip ? [] : try Self.children(node, budget: limit - visited - pending.count)
+      // Explicit toolbar namespace. Never fall back to a matching name in
+      // the document, sidebar, or another toolbar. Re-resolve on each walk.
+      if toolbarOnly && parent == nil {
+        guard nativeOnly, document == nil else { throw Failure.invalid_action }
+        children = try children.filter { child in
+          var childPID: pid_t = 0
+          guard AXUIElementGetPid(child, &childPID) == .success, childPID == pid,
+            let role = Self.read(child,"AXRole") as? String else { throw Failure.stale_controls }
+          if role == "AXWebArea" { throw Failure.unsupported_browser }
+          return role == "AXToolbar"
+        }
+        guard children.count == 1, let (_,owner) = Self.publicIdentity(children[0]),
+          let owner, CFEqual(owner,root) else { throw Failure.stale_controls }
+      }
+      if parent == nil && document == nil { observedChildren = children.count }
       for (childIndex, child) in children.enumerated().reversed() {
         pending.append((child, id, childIndex, depth + 1))
       }
-      let fields = Self.metadataFields(node)
+      let fields = Self.metadataFields(node, includeValue: kind == "AXStaticText" || role == "radio-button" || role == "check-box")
       let frame = parent == nil && document == nil ? box : Self.rect(fields["AXPosition"], fields["AXSize"])
-      let enabled = fields["AXEnabled"] as? Bool == true
+      let enabled = self.enabled(node,kind,fields)
+      let keys = kind == "AXStaticText"
+        ? ["AXValue", "AXTitle", "AXDescription"]
+        : ["AXTitle", "AXDescription", "AXPlaceholderValue"]
+      let name = keys.lazy.compactMap { key in
+        fields[key] as? String
+      }.first { !$0.isEmpty } ?? editorID(node,kind) ?? ""
       var actions: [String] = []
-      if enabled, let frame, box.contains(frame),
+      // A synchronous name query still observes every row twice, including
+      // all duplicate labels. Keep one readiness witness as well.
+      if (!hasAction || named == nil || name == named), enabled, let frame, box.contains(frame),
         let window = ownerWindow, CFEqual(window, root)
       {
         switch kind {
@@ -308,15 +522,10 @@ import ScreenCaptureKit
         default: break
         }
       }
-      let keys = kind == "AXStaticText"
-        ? ["AXValue", "AXTitle", "AXDescription"]
-        : ["AXTitle", "AXDescription", "AXPlaceholderValue"]
-      let name = keys.lazy.compactMap { key in
-        (key == "AXValue" ? Self.read(node, key) : fields[key]) as? String
-      }.first { !$0.isEmpty } ?? ""
+      if !actions.isEmpty { hasAction = true }
       let checked =
         (role == "radio-button" || role == "check-box")
-        && Self.read(node, "AXValue") as? Bool == true
+        && fields["AXValue"] as? Bool == true
       let row: Object = [
         "id": id, "name": String(name.unicodeScalars.prefix(256)),
         "rect": frame.map(Self.numbers) ?? [0, 0, 0, 0],
@@ -328,7 +537,7 @@ import ScreenCaptureKit
       next[id] = Item(node: node, data: row)
       rows.append(row)
     }
-    guard try bounds() == box else { throw Failure.window_changed }
+    if pinned == nil { guard try bounds() == box else { throw Failure.window_changed } }
     items = next
     return ["window": metadata(box), "controls": rows]
   }
@@ -341,6 +550,20 @@ import ScreenCaptureKit
     return CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true) != nil
   }
 
+  // A child-count change is only a wake-up hint, never a control lease.
+  // The next full observation must still authorize the requested button.
+  private var observedChildren: Int?
+  func waitForLayoutChange() {
+    guard let count = observedChildren else { return }
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(120))
+    repeat {
+      var current: CFIndex = 0
+      guard AXUIElementGetAttributeValueCount(root, "AXChildren" as CFString, &current) == .success,
+        current == count else { return }
+      Thread.sleep(forTimeInterval: 0.002)
+    } while ContinuousClock.now < deadline
+  }
+
   func nativeButton(_ id: String) -> Bool {
     guard let item = items[id], item.data["role"] as? String == "push-button",
       let parent = item.data["parent"] as? String, let container = items[parent],
@@ -350,10 +573,21 @@ import ScreenCaptureKit
       && settable.boolValue
   }
 
+  // A persistent toggle needs a different receipt from a disappearing button.
+  func nativeToggle(_ id: String) -> Bool {
+    guard nativeOnly, let item = items[id],
+      ["radio-button","check-box"].contains(item.data["role"] as? String ?? ""),
+      let checked = item.data["checked"] as? Bool,
+      Self.read(item.node,"AXValue") as? Bool == checked else { return false }
+    var settable = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(item.node, "AXFocused" as CFString, &settable) == .success
+      && settable.boolValue
+  }
+
   // Local foreground only. A process-directed space activates a focused
   // standard button without moving the cursor. Never retry after posting.
-  func pressForeground(_ id: String, beforePost: () throws -> Void) throws {
-    guard let item = items[id], item.data["role"] as? String == "push-button",
+  func pressForeground(_ id: String, toggle: Bool = false, beforePost: () throws -> Void) throws {
+    guard let item = items[id], (toggle ? nativeToggle(id) : item.data["role"] as? String == "push-button"),
       (item.data["actions"] as? [String])?.contains("invoke") == true
     else { throw Failure.invalid_action }
     try validateReference(item)
@@ -362,6 +596,10 @@ import ScreenCaptureKit
       let up = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: false)
     else { throw Failure.action_failed }
     try validateReference(item)
+    let previous = item.data["checked"] as? Bool
+    if toggle {
+      guard let previous, Self.read(item.node,"AXValue") as? Bool == previous else { throw Failure.stale_controls }
+    }
     try beforePost()
     guard let focus = Self.read(app, "AXFocusedUIElement"), CFEqual(focus, item.node),
       Self.read(item.node,"AXFocused") as? Bool == true else { throw Failure.stale_controls }
@@ -369,6 +607,23 @@ import ScreenCaptureKit
     up.flags = []
     down.postToPid(pid)
     up.postToPid(pid)
+    if toggle, let previous {
+      let deadline = ContinuousClock.now.advanced(by: .milliseconds(300))
+      repeat {
+        if Self.read(item.node,"AXValue") as? Bool == !previous {
+          do {
+            try validateReference(item)
+            try beforePost()
+            guard Self.read(item.node,"AXValue") as? Bool == !previous else {
+              throw Failure.outcome_unknown
+            }
+          } catch { throw Failure.outcome_unknown }
+          return
+        }
+        Thread.sleep(forTimeInterval: 0.003)
+      } while ContinuousClock.now < deadline
+      throw Failure.outcome_unknown
+    }
     // A staged action must retire the old button. Wait on that reference
     // only. Never turn a transient read error into a positive acknowledgment.
     let deadline = ContinuousClock.now.advanced(by: .milliseconds(300))
@@ -515,6 +770,7 @@ import ScreenCaptureKit
         let focused = Self.read(app,"AXFocusedWindow"), CFEqual(focused,root)
       else { throw PilotError.user_takeover }
     }
+    if let pinnedSubtitle, Self.read(root,"AXTitle") as? String != pinnedSubtitle { throw Failure.window_changed }
     guard let box = Self.rect(root), NSDictionary(dictionary:metadata(box)).isEqual(to:window),
       let data = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID) as? [[String:Any]],
       let row = data.first, row["kCGWindowOwnerPID"] as? Int32 == pid,
@@ -528,18 +784,33 @@ import ScreenCaptureKit
     guard let box = Self.rect(root) else {throw Failure.window_changed}
     var owner:pid_t = 0
     guard AXUIElementGetPid(n, &owner) == .success, owner == pid,
-      let kind = Self.read(n,"AXRole") as? String,
-      kind == item.data["ax_role"] as? String, ["AXButton","AXTextField"].contains(kind),
-      Self.isPublic(n,kind), Self.read(n,"AXEnabled") as? Bool == true,
-      let window = Self.read(n,"AXWindow"), CFEqual(window,root),
-      let frame = Self.rect(n), box.contains(frame),
+      let (kind,ownerWindow) = Self.publicIdentity(n),
+      kind == item.data["ax_role"] as? String,
+      ["AXButton","AXTextField"].contains(kind) ||
+        (nativeOnly && ["AXRadioButton","AXCheckBox","AXTextArea"].contains(kind)),
+      let window = ownerWindow, CFEqual(window,root) else {throw Failure.stale_controls}
+    let fields = Self.metadataFields(n)
+    guard enabled(n,kind,fields),
+      let frame = Self.rect(fields["AXPosition"],fields["AXSize"]), box.contains(frame),
       Self.numbers(frame) == item.data["rect"] as? [Int] else {throw Failure.stale_controls}
-    let name = ["AXTitle","AXDescription","AXPlaceholderValue"].lazy.compactMap {Self.read(n,$0) as? String}.first{!$0.isEmpty}
-    guard let name, name == item.data["name"] as? String else {throw Failure.stale_controls}
+    let name = ["AXTitle","AXDescription","AXPlaceholderValue"].lazy.compactMap {fields[$0] as? String}.first{!$0.isEmpty} ?? editorID(n,kind)
+    guard let name, !name.isEmpty, name == item.data["name"] as? String else {throw Failure.stale_controls}
+  }
+
+  func changedLabel(_ expected: String, prior: [Object], current: [Object]) -> Bool {
+    let matches = current.filter { $0["role"] as? String == "label" && $0["name"] as? String == expected }
+    guard nativeOnly, matches.count == 1, let id = matches[0]["id"] as? String,
+      prior.contains(where: { $0["id"] as? String == id }),
+      !prior.contains(where: { $0["name"] as? String == expected }),
+      let item = items[id], let (role, owner) = Self.publicIdentity(item.node),
+      role == "AXStaticText", let owner, CFEqual(owner,root),
+      let raw = Self.read(item.node, "AXValue") as? String,
+      raw.utf8.elementsEqual(expected.utf8) else { return false }
+    return true
   }
 
   func checkField(_ id:String, value:String) throws {
-    guard let item = items[id], item.data["role"] as? String == "text" else {throw Failure.stale_controls}
+    guard let item = items[id], ["text","text-area"].contains(item.data["role"] as? String ?? "") else {throw Failure.stale_controls}
     try validateReference(item)
     guard Self.read(item.node,"AXValue") as? String == value else {throw Failure.stale_controls}
   }

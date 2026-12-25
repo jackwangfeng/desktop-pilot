@@ -21,7 +21,8 @@ impl Drop for Pipes {
 }
 
 pub fn run(args: &[String]) -> io::Result<()> {
-    if !matches!(args,[a] if a=="list_windows")
+    if super::native_pool::writable(args).is_err()
+        && !matches!(args,[a] if a=="list_windows")
         && !matches!(args,[a,tail @ ..] if matches!(a.as_str(),"auto"|"web-only") && matches!(super::web_script::parse_args(tail),Ok((_,_,false))))
         && !matches!(args,[a,..] if a=="web" && super::web_script::parse_args(&args[1..]).is_ok())
     {

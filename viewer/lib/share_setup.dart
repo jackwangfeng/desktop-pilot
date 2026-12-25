@@ -22,6 +22,8 @@ typedef ShareSelection = ({
   bool audio,
   bool clipboard,
   bool copyOut,
+  bool relay,
+  bool fixed,
 });
 
 class ShareSetupDialog extends StatefulWidget {
@@ -37,6 +39,8 @@ class ShareSetupDialog extends StatefulWidget {
     required this.preferences,
     required this.editSettings,
     required this.stopHint,
+    this.invitationOnly = false,
+    this.startWithRelay = false,
   });
   final List<String> monitors;
   final List choices;
@@ -47,6 +51,7 @@ class ShareSetupDialog extends StatefulWidget {
   final Map<String, dynamic> Function() preferences;
   final Future<void> Function() editSettings;
   final String stopHint;
+  final bool invitationOnly, startWithRelay;
   @override
   State<ShareSetupDialog> createState() => _ShareSetupDialogState();
 }
@@ -56,10 +61,14 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
   late ShareScope scope = widget.scope;
   late String? ip = widget.ip;
   bool write = false, ai = false, audio = false, clipboard = false;
+  late bool relay = widget.startWithRelay;
+  late bool fixed =
+      widget.startWithRelay && widget.preferences()['fixed'] == true;
   bool? _copyOverride;
   bool get copyOut {
     if (!write || scope != ShareScope.desktop || ip == null) return false;
     if (_copyOverride != null) return _copyOverride!;
+    if (widget.invitationOnly) return false;
     final startup = widget.preferences()['startup'];
     return monitor == widget.monitor &&
         startup is Map &&
@@ -188,6 +197,10 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                 ],
                 onChanged: (v) => setState(() {
                   ip = v == '' ? null : v;
+                  if (ip == null) {
+                    relay = false;
+                    fixed = false;
+                  }
                   if (!entire) {
                     scope = ShareScope.window;
                   }
@@ -198,7 +211,40 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                   _copyOverride = null;
                 }),
               ),
-              if (ip != null && !ai)
+              if (widget.invitationOnly && ip != null && !ai)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('允许 ID 中继'),
+                  subtitle: const Text('用本机 ID 和一次性密码连接所选内容。结束邀请后下线。'),
+                  value: relay,
+                  onChanged: (v) => setState(() => relay = v),
+                ),
+              if (widget.invitationOnly && ip != null && !ai) ...[
+                if (preferences['fixed'] == true)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('允许普通共享永久密码登录'),
+                    subtitle: const Text('适用于本次直连和中继。一次性密码仍可用。'),
+                    value: fixed,
+                    onChanged: (v) => setState(() => fixed = v == true),
+                  ),
+                TextButton.icon(
+                  icon: const Icon(Icons.lock_outline),
+                  label: const Text('设置普通共享永久密码'),
+                  onPressed: () async {
+                    final hadPassword = preferences['fixed'] == true;
+                    await widget.editSettings();
+                    if (mounted) {
+                      setState(
+                        () => fixed =
+                            widget.preferences()['fixed'] == true &&
+                            (!hadPassword || fixed),
+                      );
+                    }
+                  },
+                ),
+                const Text('单独分配邀请端口。结束邀请不会中断常驻服务。', style: pilotNote),
+              ] else if (ip != null && !ai)
                 TextButton.icon(
                   onPressed: () async {
                     await widget.editSettings();
@@ -219,6 +265,11 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
               if (ips.isEmpty) const Text('未找到可用的局域网 IPv4 地址'),
               const Divider(height: 26),
               const PilotSection("共享权限"),
+              if (ip != null && !ai)
+                const Text(
+                  '使用密码登录的 AI 可读取共享范围内的窗口和控件。允许控制后，AI 也能填表和点击按钮。',
+                  style: pilotNote,
+                ),
               if (entire && ip == null)
                 const Text('本机连接仅支持查看桌面。选择局域网地址后可授权控制。')
               else if (!entire && ip != null) ...[
@@ -228,6 +279,10 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                   value: ai,
                   onChanged: (v) => setState(() {
                     ai = v!;
+                    if (ai) {
+                      relay = false;
+                      fixed = false;
+                    }
                     scope = ShareScope.window;
                     write = false;
                   }),
@@ -242,14 +297,14 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
                       write = false;
                     }),
                   ),
-                  CheckboxListTile(
-                    title: const Text('允许 AI 填写文本和点击控件'),
-                    subtitle: const Text('操作可能提交表单或修改文件。默认只读。'),
-                    value: write,
-                    onChanged: (v) => setState(() => write = v!),
-                  ),
                 ] else
                   const Text('普通邀请仅共享所选窗口的画面。'),
+                CheckboxListTile(
+                  title: Text(ai ? '允许 AI 填写文本和点击控件' : '允许密码登录的 AI 操作此窗口'),
+                  subtitle: const Text('操作可能提交表单或修改文件。默认只读。'),
+                  value: write,
+                  onChanged: (v) => setState(() => write = v!),
+                ),
               ] else ...[
                 if (!entire)
                   CheckboxListTile(
@@ -317,10 +372,19 @@ class _ShareSetupDialogState extends State<ShareSetupDialog> {
             audio: audio,
             clipboard: clipboard,
             copyOut: copyOut,
+            fixed:
+                widget.invitationOnly &&
+                fixed &&
+                !ai &&
+                ip != null &&
+                preferences['fixed'] == true,
+            relay: widget.invitationOnly && relay && !ai && ip != null,
           )),
           child: Text(
             ai
                 ? (write ? '创建 AI 操作邀请' : '创建 AI 只读邀请')
+                : widget.invitationOnly && relay && ip != null
+                ? (write ? '开启 ID 共享并允许控制' : '开启 ID 只读共享')
                 : ip != null
                 ? (write ? '局域网共享并允许控制' : '局域网只读共享')
                 : (write ? '开始共享' : '只读共享'),

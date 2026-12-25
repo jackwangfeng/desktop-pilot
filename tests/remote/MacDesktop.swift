@@ -89,6 +89,14 @@ import AppKit
     try send(["kind":"drag","x":0,"y":0,"toX":1599,"toY":899])
     precondition(events.count == 14 && events.first?.type == .leftMouseDown &&
       events.last?.type == .leftMouseUp && events.last?.location == CGPoint(x:2559,y:1439))
+    precondition(Set(MacDesktopFocus.apps.keys) == ["textedit","terminal","calculator","finder","safari"])
+    precondition(MacDesktopFocus.perform(["kind":"openApp","app":"/tmp/test.app"]) == "unsupported_input")
+    for (key,code) in [("n",45), ("space",49)] {
+      try send(["kind":"shortcut","key":key])
+      precondition(events.map(\.type) == [.keyDown,.keyUp])
+      precondition(events.allSatisfy { $0.flags.contains(.maskCommand) &&
+        $0.getIntegerValueField(.keyboardEventKeycode) == code })
+    }
     try send(["kind":"shortcut","key":"tab"])
     precondition(events.map(\.type) == [.keyDown,.keyUp] && events[0].flags.contains(.maskCommand))
     try send(["kind":"text","text":"测试"])

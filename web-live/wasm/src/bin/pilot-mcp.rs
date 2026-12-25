@@ -7,22 +7,60 @@ fn main() {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind};
-    let mut args = std::env::args_os().skip(1);
-    let path = args
-        .next()
-        .filter(|_| args.next().is_none())
-        .ok_or_else(|| {
-            Error::new(
-                ErrorKind::InvalidInput,
-                "usage: pilot-mcp SOCKET|--invite-stdin",
-            )
-        })?;
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if matches!(args.as_slice(), [arg] if arg == "--help" || arg == "-h") {
+        println!(
+            "pilot-mcp SOCKET|--invite-stdin|--password-stdin [--desktop [--write]]\npilot-mcp --via SSH_ALIAS --password-stdin --desktop [--write] (Unix)\nDesktop guide: target-v1. desktop_look returns an image and view. desktop_act checks view and sends one action, then returns a new image. Call tools/list for schemas.\nActions: {}",
+            pilot_web::agent::desktop::ACTIONS.join(", ")
+        );
+        #[cfg(target_os = "linux")]
+        println!(
+            "pilot-mcp [--via SSH_ALIAS] --desktop-task PROFILE --login-file LOGIN --write (desktop_run_task)"
+        );
+        return Ok(());
+    }
     let mut input = std::io::stdin().lock();
-    native::serve(
-        pilot_web::agent::Agent::from_source(&path, &mut input)?,
-        input,
-    )
+    let (via, args) = match args.as_slice() {
+        [flag, alias, tail @ ..] if flag == "--via" => (
+            Some(
+                alias
+                    .to_str()
+                    .ok_or_else(|| std::io::Error::other("invalid SSH alias"))?,
+            ),
+            tail,
+        ),
+        _ => (None, args.as_slice()),
+    };
+    match args {
+        #[cfg(target_os = "linux")]
+        [task, profile, flag, login, write]
+            if task == "--desktop-task" && flag == "--login-file" && write == "--write" =>
+        {
+            native::serve(
+                pilot_web::agent::desktop::task::Task::open(profile.as_ref(), login.as_ref(), via)?,
+                input,
+            )
+        }
+        [path] if via.is_none() && path != "--via" && path != "--desktop" && path != "--write" => {
+            native::serve(
+                pilot_web::agent::Agent::from_source(path, &mut input)?,
+                input,
+            )
+        }
+        [source, mode, rest @ ..]
+            if source == "--password-stdin"
+                && mode == "--desktop"
+                && (rest.is_empty() || matches!(rest,[flag] if flag=="--write")) =>
+        {
+            native::serve(
+                pilot_web::agent::desktop::Desktop::login_via(&mut input, !rest.is_empty(), via)?,
+                input,
+            )
+        }
+        _ => Err(std::io::Error::other(
+            "usage: pilot-mcp SOCKET|--invite-stdin|--password-stdin [--desktop [--write]] | --via SSH_ALIAS --password-stdin --desktop [--write]",
+        )),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,6 +69,37 @@ mod native {
     use pilot_web::agent::Agent;
     use serde_json::{Value, json};
     use std::io::{self, BufRead, Read, Write};
+
+    pub(super) trait Backend {
+        fn list(&self) -> Value;
+        fn invoke(&mut self, params: &Value) -> io::Result<Value>;
+    }
+    #[cfg(target_os = "linux")]
+    impl Backend for pilot_web::agent::desktop::task::Task {
+        fn list(&self) -> Value {
+            self.tools()
+        }
+        fn invoke(&mut self, params: &Value) -> io::Result<Value> {
+            if params["name"] != "desktop_run_task" {
+                return Err(io::Error::other("unknown desktop task tool"));
+            }
+            let report = self.run(&params["arguments"]);
+            let mut response = structured(report);
+            response["isError"] = json!(response["structuredContent"]["ok"] != true);
+            Ok(response)
+        }
+    }
+    impl Backend for Agent {
+        fn list(&self) -> Value {
+            tools(self.is_lan())
+        }
+        fn invoke(&mut self, params: &Value) -> io::Result<Value> {
+            call(self, params)
+        }
+    }
+    mod desktop {
+        include!("pilot-mcp/desktop.rs");
+    }
 
     fn tools(lan: bool) -> Value {
         let region = json!({"oneOf":[{"enum":["left","right","top","bottom"]},{"type":"array","items":{"type":"integer","minimum":0},"minItems":4,"maxItems":4}],"description":"Image half or [left,top,width,height] relative to image origin."});
@@ -138,7 +207,7 @@ mod native {
         ready: bool,
     }
 
-    fn handle(agent: &mut Agent, state: &mut Session, line: &str) -> Option<Value> {
+    fn handle(agent: &mut impl Backend, state: &mut Session, line: &str) -> Option<Value> {
         let req: Value = match serde_json::from_str(line) {
             Ok(req) => req,
             Err(_) => {
@@ -183,8 +252,8 @@ mod native {
             _ if !state.ready => {
                 reply["error"] = json!({"code":-32002,"message":"Not initialized"})
             }
-            "tools/list" => reply["result"] = tools(agent.is_lan()),
-            "tools/call" => reply["result"] = call(agent, params).unwrap_or_else(
+            "tools/list" => reply["result"] = agent.list(),
+            "tools/call" => reply["result"] = agent.invoke(params).unwrap_or_else(
                 |err| json!({"isError":true,"content":[{"type":"text","text":err.to_string()}]}),
             ),
             _ => reply["error"] = json!({"code":-32601,"message":"Method not found"}),
@@ -192,7 +261,7 @@ mod native {
         Some(reply)
     }
 
-    pub fn serve(mut agent: Agent, mut input: impl BufRead) -> io::Result<()> {
+    pub fn serve(mut agent: impl Backend, mut input: impl BufRead) -> io::Result<()> {
         let mut output = io::stdout().lock();
         let mut session = Session::default();
         let mut line = String::new();

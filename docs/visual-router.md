@@ -7,9 +7,25 @@
 | 配置 | 可用实现 | 职责 |
 |---|---|---|
 | `trigger` | `gpt_live`、`bw`、`immediate` | GPT-Live 接收 WebRTC 视频，BW 对变化的图片进行连续判断，immediate 直接进入动作选择 |
-| `selector` | `decisions`、`bw` | 根据新截图和已确认动作，在有限候选中选择下一步或停止 |
+| `selector` | `decisions`、`bw`、`bound` | 根据新截图和已确认动作，在有限候选中选择下一步或停止 |
 
 [OpenAI 示例](../pilot-agent/examples/visual-live.json) 使用 GPT-Live 1.2 和 GPT-6 Luna。[BW 示例](../pilot-agent/examples/visual-bw.json) 使用 MiniCPM-o。两项可独立替换。BW 模型名可选 mini 或 joy，OpenAI 的模型 ID 必须支持对应的接口。更换配置后在下一次任务生效。不会在模型失败时擅自改用别的服务。
+
+## 自动选择与固定流程
+
+[自动配置](../pilot-agent/examples/visual-auto.json) 适用于单窗口。用 `routing` 代替手动指定的 `trigger` 和 `selector`。启动时根据授权动作数、固定表单声明和云端许可选定路线，执行期间不切换。配置不能同时指定两套策略。跨窗口批次继续使用显式配置。
+
+| 条件 | 行为 |
+|---|---|
+| 启用技能库且已有匹配技能 | Rust 核对后直接回放，跳过模型和视频触发 |
+| `fixed_form=true`，恰好一个字段和一个按钮 | 默认直接执行固定流程，前提是调用方已确认无额外条件 |
+| 其他任务 | 默认由 BW 负责观察和选择，可用 `bw_model` 选择 mini 或 joy |
+| `allow_cloud=true` 且授权动作总数大于 2 | GPT-Live 判断就绪，Decisions 选择动作 |
+| `live_gate=true` | 必须显式允许云端。使用 GPT-Live 判断就绪，固定单字段流程省去 Decisions |
+
+`allow_cloud=false` 仅禁止自动路由使用 OpenAI，BW 仍会收到画面。可在 routing 中设置 `live_model` 和 `decisions_model`。报告里的 trigger 和 selector 是计划配置，used 记录技能、固定动作或选择器路径。requests 只统计选择器调用，视频会话和委派另计。
+
+[直接执行](../pilot-agent/examples/visual-fixed.json) 不会解释 condition 里的自然语言。需要先观察画面时选[视频委派](../pilot-agent/examples/visual-live-bound.json)。[客户端委派](https://developers.openai.com/api/training/gpt-live/7-client-delegation)只提供就绪信号。bound 从授权表和 values 取唯一动作，连续两次观察的像素、控件和历史一致后才提议写入，先填字段再点按钮。bound_proposals 统计提议次数，成功以应用回执为准。涉及条件分支、动态收件人或必须逐次视频确认时，请关闭 fixed_form 并省略技能参数。
 
 ## 运行
 
@@ -20,7 +36,7 @@ cargo build --locked --release -p pilot-agent -p pilot-web --bin pilot-agent --b
 python3 -m scripts.vision.router --help
 ```
 
-- OpenAI 从当前工作目录已忽略的 `.env` 读取唯一项目密钥。GPT-Live 使用独立的临时浏览器配置，可用 PILOT_CHROME 指定 Chrome 程序路径。音轨为零采样，无需麦克风。会话按使用计费。第 12 次观察如果还没有委派，会补一次检查提示。委派只启动选择器，重复委派不会直接导致写入。
+- OpenAI 从当前工作目录已忽略的 `.env` 读取唯一项目密钥。GPT-Live 使用独立的临时浏览器配置，可用 PILOT_CHROME 指定 Chrome 程序路径。音轨为零采样，无需麦克风。会话按使用计费。第 12 次观察如果还没有委派，会补一次检查提示。委派允许进入下一步判断，重复委派不会直接导致写入。
 - BW 采用 SSH 别名 bw，事先用 `bash scripts/vision/connect.sh mini` 或 `joy` 启动对应的私有服务。BW 不需要 OpenAI 密钥。单次问题上限 512 个字符。
 - 只对明确授权的测试窗口使用。选择的服务会收到窗口画面和判断条件。选择器还会收到目标、候选值和已执行的动作。不要用真实收件人或含敏感信息的窗口测试。
 

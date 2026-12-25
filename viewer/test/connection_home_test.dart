@@ -11,10 +11,13 @@ void main() {
       addTearDown(address.dispose);
       addTearDown(focus.dispose);
       addTearDown(() => tester.binding.setSurfaceSize(null));
+      int edits = 0;
       String? connected;
       String? removed;
       final page = ConnectionHome(
         machine: 'Workstation',
+        serviceManaged: true,
+        editPassword: () => edits++,
         active: true,
         deviceId: '123456789',
         address: address,
@@ -37,6 +40,9 @@ void main() {
         ),
       );
       expect(find.text('123 456 789'), findsOneWidget);
+      expect(find.byTooltip('复制本机 ID'), findsOneWidget);
+      await tester.tap(find.text('普通共享永久密码'));
+      expect(edits, 1);
       await tester.tap(find.text('关于 DesktopPilot'));
       await tester.pumpAndSettle();
       expect(find.text('深圳市玖陆零壹科技有限责任公司'), findsOneWidget);

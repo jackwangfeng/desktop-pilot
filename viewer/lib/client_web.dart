@@ -42,6 +42,7 @@ extension type _Frame(JSObject _) implements JSObject {
   external int get seq;
   external bool get audio;
   external bool? get clipboard;
+  external int? get clipboardMaxBytes;
   external String? get clipText;
   external bool get control;
   external String? get displayModes;
@@ -95,6 +96,7 @@ class PilotTransport {
       f.kind,
       audio: f.audio,
       clipboard: f.clipboard == true,
+      clipboardMaxBytes: f.clipboardMaxBytes == 1048576 ? 1048576 : 2048,
       clipText: f.clipText,
       control: f.control,
       desktop: f.desktop,

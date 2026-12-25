@@ -8,12 +8,14 @@ use std::{
 };
 
 mod lan;
+pub mod desktop;
 mod region;
 #[cfg(unix)]
 use std::{os::unix::net::UnixStream, path::Path};
 trait Channel: Read + Write + Send {}
 impl<T: Read + Write + Send> Channel for T {}
 type LocalDispatch = Box<dyn FnMut(Value) -> io::Result<Value> + Send>;
+#[derive(Default)]
 pub struct Agent {
     local: Option<LocalDispatch>,
     socket: Option<BufReader<Box<dyn Channel>>>,
@@ -50,6 +52,9 @@ impl Observation {
 
 impl Agent {
     pub fn from_source(source: &std::ffi::OsStr, input: &mut impl BufRead) -> io::Result<Self> {
+        if source == "--password-stdin" {
+            return Self::password(input);
+        }
         if source == "--invite-stdin" {
             let (stream, key) = lan::connect(input)?;
             return Ok(Self::with_channel(stream, Some(key)));
@@ -145,7 +150,9 @@ impl Agent {
                 .take(MAX_INPUT as u64)
                 .read_line(&mut response)?;
             if !response.ends_with('\n') {
-                return Err(io::Error::other("incomplete or oversized remote message"));
+                return Err(io::Error::new(
+                    if response.len() >= MAX_INPUT {io::ErrorKind::InvalidData}else{io::ErrorKind::UnexpectedEof},
+                    "incomplete or oversized remote message"));
             }
             if self
                 .bearer
@@ -178,6 +185,53 @@ impl Agent {
             self.invalidate();
         }
         self.command(json!({"op":"list_windows"}))
+    }
+
+    /// Select without focusing. Bind the one-use lease to the listed window.
+    pub fn inspect_window(&mut self, title: &str) -> io::Result<Value> {
+        self.invalidate();
+        if title.trim().is_empty() || title.len() > 1024 || title.chars().any(char::is_control) {
+            return Ok(json!({"ok":false,"error":"invalid_title"}));
+        }
+        let list = self.list_windows()?;
+        if list["ok"] != true {
+            return Ok(list);
+        }
+        let rows = list["windows"]
+            .as_array()
+            .ok_or_else(|| io::Error::other("invalid_window_list"))?;
+        let mut matches = rows.iter().filter(|w| w["title"] == title);
+        let Some(w) = matches.next() else {
+            return Ok(json!({"ok":false,"error":"window_not_found"}));
+        };
+        if matches.next().is_some() {
+            return Ok(json!({"ok":false,"error":"ambiguous_window"}));
+        }
+        let xid = w["xid"]
+            .as_u64()
+            .and_then(|id| u32::try_from(id).ok())
+            .unwrap_or_default();
+        let selected = self.select_window(xid)?;
+        if selected["ok"] != true {
+            return Ok(selected);
+        }
+        // LAN hosts pin the raw xid/pid/title server-side and expose only
+        // the per-list alias plus a redacted title on subsequent frames.
+        if self.is_lan() && selected["xid"] != xid {
+            return Ok(json!({"ok":false,"error":"target_changed"}));
+        }
+        let view = self.observe_controls()?;
+        if view["ok"] == true
+            && ["xid", "title", "pid", "process_started"].iter().any(|&k| {
+                !w[k].is_null()
+                    && view["window"][k] != w[k]
+                    && !(self.is_lan() && k == "title" && view["window"][k] == "DesktopPilot")
+            })
+        {
+            self.invalidate();
+            return Ok(json!({"ok":false,"error":"target_changed"}));
+        }
+        Ok(view)
     }
 
     fn invalidate(&mut self) {
@@ -241,7 +295,7 @@ impl Agent {
         let Some(ms @ 1..=4000) = args["timeout_ms"].as_u64() else {
             return Ok(json!({"ok":false,"error":"invalid_timeout"}));
         };
-        if !args.as_object().is_some_and(|o| o.len() == 2) {
+        if args.as_object().is_none_or(|o| o.len() != 2) {
             return Ok(json!({"ok":false,"error":"invalid_arguments"}));
         }
         if let Some((window, controls)) = baseline {
@@ -637,6 +691,62 @@ mod tests {
             agent.act("one", "c0", "invoke", None).unwrap()["error"],
             "expired_frame"
         );
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn inspect_unique_title_no_focus_or_writes() {
+        let (local, remote) = UnixStream::pair().unwrap();
+        let mut agent = Agent::new(local).unwrap();
+        let handle = thread::spawn(move || {
+            let mut socket = BufReader::new(remote);
+            let mut exchange = |request: Value, response: Value| {
+                let mut line = String::new();
+                socket.read_line(&mut line).unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), request);
+                writeln!(socket.get_mut(), "{response}").unwrap();
+            };
+            let w = json!({"title":"Lab","xid":5,"pid":12,"rect":[0,0,20,20]});
+            for key in ["none", "title", "pid", "xid"] {
+                exchange(
+                    json!({"op":"list_windows"}),
+                    json!({"ok":true,"windows":[w]}),
+                );
+                exchange(json!({"op":"select_window","xid":5}), json!({"ok":true}));
+                let mut actual = w.clone();
+                if key != "none" {
+                    actual[key] = if key == "title" {
+                        json!("Other")
+                    } else {
+                        json!(7)
+                    };
+                }
+                exchange(
+                    json!({"op":"live","controls_only":true}),
+                    json!({"ok":true,"controls_only":true,"frame":"one","window":actual,"controls":[]}),
+                );
+            }
+            for windows in [json!([w, w]), json!([])] {
+                exchange(
+                    json!({"op":"list_windows"}),
+                    json!({"ok":true,"windows":windows}),
+                );
+            }
+        });
+        assert_eq!(agent.inspect_window("Lab").unwrap()["frame"], "one");
+        assert!(agent.token.is_some());
+        for error in [
+            "target_changed",
+            "target_changed",
+            "target_changed",
+            "ambiguous_window",
+            "window_not_found",
+            "invalid_title",
+        ] {
+            let title = if error == "invalid_title" { " " } else { "Lab" };
+            assert_eq!(agent.inspect_window(title).unwrap()["error"], error);
+            assert!(agent.token.is_none());
+        }
         handle.join().unwrap();
     }
 

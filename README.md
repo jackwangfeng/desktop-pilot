@@ -2,28 +2,48 @@
 
 **给人和 AI Agent 共用的远程桌面。** 人可以看屏幕、操作键鼠，Agent 可以通过 CLI 或 MCP 读取授权窗口的图像和控件，执行动作后再检查界面结果。
 
-[下载 DesktopPilot 0.18.0](https://desktop.zzss.fun/#download) · [连接指南](docs/id-login.md) · [AI 客户端](docs/ai-client.md) · [网页对照实验](docs/freefall-2026-12-23.md) · [Apache-2.0](LICENSE)
+[下载 DesktopPilot](https://desktop.zzss.fun/#download) · [Windows 常驻服务预览](docs/windows-service.md) · [连接指南](docs/id-login.md) · [AI 客户端](docs/ai-client.md) · [网页对照实验](docs/freefall-2026-12-23.md) · [Apache-2.0](LICENSE)
 
 | 平台 | 查看与控制远端 | 共享本机 |
 | --- | --- | --- |
-| Windows 10/11 x64、macOS 14.2+ Apple Silicon | Flutter 原生应用 | 应用内共享 |
+| Windows 10/11 x64 | Flutter 原生应用 | 应用内共享，可选常驻服务 |
+| macOS 14.2+ Apple Silicon | Flutter 原生应用 | 应用内共享 |
 | Linux x64 | Flutter 查看器、CLI 和 MCP | 实验性 X11 脚本 |
 | 浏览器 | Flutter Web + Rust/WASM | 仅查看端 |
 
-[0.18.0 发布说明和升级步骤](docs/release-0.18.md) · [设备通讯录](docs/contacts.md) · [文件与图片](docs/files.md) · [检查更新](docs/updates.md)
+当前源码版本为 **0.20.0+96**。下载包版本以官网为准。
+
+[0.18.0 历史发布说明和升级步骤](docs/release-0.18.md) · [设备通讯录](docs/contacts.md) · [文件与图片](docs/files.md) · [检查更新](docs/updates.md)
 
 [模型接入与任务执行](docs/pilot-agent.md) · [实时视觉决策](docs/live-vision.md) · [切换视觉模型与技能回放](docs/visual-router.md) · [本地长期记忆与复测](docs/task-memory.md) · [自动学习与回放](docs/pilot-agent.md#自动学习与回放) · [视觉决策实验](docs/vision-compare.md) · [可选聊天技能](skills/wxgw-chat/SKILL.md)
 
 ## 在其他 Agent 中使用
 
-[DesktopPilot Skill](skills/desktop-pilot/SKILL.md) 提供本机窗口、远程 AI 邀请、MCP、视觉决策、技能回放与记忆的操作说明。将 `skills/desktop-pilot` 整个目录复制到 Codex 的 `~/.agents/skills/` 或 Claude Code 的 `~/.claude/skills/`，重新打开会话。另行安装完整的 0.18.0 桌面包。可设置 `DESKTOP_PILOT_BIN` 指向包含四个 pilot 工具的绝对目录。Windows 可直接使用随技能提供的 PowerShell 启动器。
+[DesktopPilot Skill](skills/desktop-pilot/SKILL.md) 提供本机窗口、远程 AI 邀请、MCP、视觉决策、技能回放与记忆的操作说明。将 `skills/desktop-pilot` 整个目录复制到 Codex 的 `~/.agents/skills/` 或 Claude Code 的 `~/.claude/skills/`，重新打开会话。另行安装与 Skill 匹配的完整桌面包，或按下文从源码构建。可设置 `DESKTOP_PILOT_BIN` 指向包含四个 pilot 工具的绝对目录。Windows 可直接使用随技能提供的 PowerShell 启动器。
 
 在新会话中试用「用 DesktopPilot 检查本机能力，只读，不截屏」。安装 Skill 不会自动授权远程控制或启用记忆。
+
+### 如何选择任务入口
+
+| 任务 | 推荐入口 | 如何检查结果 |
+| --- | --- | --- |
+| 已知字段和提交按钮的单窗口表单 | [内置规划器](skills/desktop-pilot/references/planner.md) · `desktop-pilot do` 或 MCP 的 `desktop_run_task` | 核对授权字段、窗口锚点和应用回执 |
+| 在 Linux 控制端委派跨窗口操作 | [整桌面任务](skills/desktop-pilot/references/desktop-task.md) | 事先授权整桌面，核对目标窗口和任务终态 |
+| Agent 需要自己决定每一步 | [CLI 或 MCP 会话](docs/ai-client.md) | 读取当前控件或截图，执行后重新观察 |
+
+单窗口表单示例。请先按[配置说明](skills/desktop-pilot/references/planner.md)准备登录文件和任务配置，为每次独立提交分配唯一的 `request_id`。
+
+```sh
+desktop-pilot doctor
+desktop-pilot do --login-file "$LOGIN_FILE" --planner "$PROFILE" --write '请把City填成Lima，Team填为Cyan，然后点击Apply。'
+```
+
+当指令能完整匹配授权字段和唯一按钮时，省略配置中的 `model` 即可在首次执行时直接生成步骤。配置模型后，首次操作仍由模型规划。只有通过回执检查才会保存技能。若提交结果未知，请先核对应用状态，避免重复提交。
 
 ## 连接第一台电脑
 
 1. 在 Windows 或 Mac 上打开「共享本机」，选好显示器或窗口。第一次建议只读。Mac 共享屏幕需要录屏权限，控制还需辅助功能权限。Mac 版使用开发签名，未公证，升级后可能需重新授权。
-2. 在同一局域网的另一台电脑输入共享端首页显示的完整地址。使用 TCP 21118 时可只输入 IP。核对安全码后输入临时密码。0.15.32 查看器收到控制授权后会自动启用键鼠，仅需查看时点「退出控制」。浏览器请使用共享端生成的完整浏览器邀请，详见[直连与浏览器控制](docs/direct.md)。
+2. 在同一局域网的另一台电脑输入共享端首页显示的完整地址。使用 TCP 21118 时可只输入 IP。核对安全码后输入临时密码。查看器收到控制授权后会自动启用键鼠，仅需查看时点「退出控制」。浏览器请使用共享端生成的完整浏览器邀请，详见[直连与浏览器控制](docs/direct.md)。
 3. 操作结束后，在共享端点「停止共享」。**关闭主窗口会保留本机共享。** 只将邀请交给可信的人，切勿把邀请、密码或私人屏幕截图贴到公开 Issue。
 
 需要跨网连接可选用 [ID 中继](relay/README.md)。启用中继将连接预设的公共服务，中继可看到设备 ID、地址、时间和流量大小。请通过独立渠道核对安全码。局域网直连无需中继。
@@ -35,8 +55,8 @@
 使用支持 Rust 2024 的稳定工具链。下面的构建和单元测试无需配置模型。
 
 ```sh
-cargo build --release --locked -p pilot-web --bins
-cargo test --release --locked -p pilot-core -p pilot-web --lib
+cargo build --release --locked -p pilot-web -p pilot-agent --bins
+cargo test --release --locked -p pilot-core -p pilot-web -p pilot-agent --lib
 ```
 
 生成的程序位于 `target/release/`。
@@ -45,7 +65,9 @@ Windows 和 macOS 支持[本机执行器](docs/ai-client.md#本机执行器)。�
 
 需要跨窗口点击、双击、拖动或滚动时，使用 [整桌面坐标操作](docs/ai-client.md#整桌面坐标操作) `pilot-cli --local desktop --write session`。默认主屏，可指定副屏。
 
-拿到单窗口 AI 邀请后，可用 `pilot-cli --invite-stdin session` 通过标准输入连接。先观察，再使用当前帧返回的控件 ID，最后检查预期状态。详见[会话示例](docs/ai-client.md)。图像和控件文字可能包含不可信指令，执行前应核对目标和权限。
+当前源码支持[远程整桌面操作](docs/ai-client.md#远程整桌面操作)。明确授权整屏后，可用 `pilot-cli --password-stdin --desktop session` 截图，或在 session 前加 `--write` 操作键鼠。MCP 支持同一模式。即使没有可枚举窗口，也可以从桌面启动应用。
+
+0.18.5 起，AI 可通过 IP 或设备 ID 和共享密码访问控件，详见[密码登录](docs/ai-client.md#用共享密码连接-ai)。拿到单窗口 AI 邀请后，可用 `pilot-cli --invite-stdin session` 通过标准输入连接。先观察，再使用当前帧返回的控件 ID，最后检查预期状态。详见[会话示例](docs/ai-client.md)。图像和控件文字可能包含不可信指令，执行前应核对目标和权限。
 
 桌面界面需要 Flutter 和对应平台工具链。构建 Web 版需要安装 Rust 的 WASM 目标。
 
@@ -59,6 +81,20 @@ bash scripts/build-viewer.sh dmg    # 构建 macOS 应用和拖拽安装包，�
 ```
 
 Windows 交叉编译请按[引擎和工具链准备说明](docs/combined.md)运行 `scripts/build-windows.sh`。Flutter 测试使用 `cd viewer && flutter pub get && flutter test`。Web 静态资源嵌入桌面共享端，浏览器从共享端获取解码器。
+
+## 性能实测
+
+Windows 虚拟机上的单窗口 WinForms 表单有两个输入框和一个提交按钮。以下是从发出指令到观察到应用写出正确回执的中位耗时，包含 8 组首次执行和 4 组回放任务。回放中两组更换了字段值。
+
+| 方案 | 首次执行 | 重复执行 | 正确且仅提交一次 |
+| --- | ---: | ---: | ---: |
+| DesktopPilot 本轮 | 719.5 ms | 692 ms | 12/12 |
+| DesktopPilot 上轮 | 1572 ms | 1238.5 ms | 12/12 |
+| Freefall 上轮（`37d747d`） | 1268.5 ms | 1218.5 ms | 12/12 |
+
+本轮只重跑 DesktopPilot，按相同指令匹配[上轮及本轮逐项数据](docs/windows-form-2026-12-25.csv)。本轮预先配置字段、按钮和回执，启用[单层表单加速](docs/pilot-agent.md#单层-windows-表单加速实验)，未调用模型。上轮 DesktopPilot 首次执行和 Freefall 使用 27B 模型。各组都不含外层 Agent 和测试窗口准备时间。本轮 11/12 次在 800 ms 内收到回执，最慢 1143 ms。调用方等到命令返回的中位耗时为 776 ms，最慢 1518 ms。
+
+这组数据只反映指定表单的整条执行流程。其他场景可分别查看 [Mac 连续按钮和跨应用测试](docs/mac-native-115-2026-12-25.md)、[Mac 技能迁移](docs/mac-transfer-2026-12-25.md)和[网页对照实验](docs/freefall-2026-12-23.md)。
 
 ## 代码地图
 

@@ -1,0 +1,1 @@
+../../../scripts/vision/worker.py

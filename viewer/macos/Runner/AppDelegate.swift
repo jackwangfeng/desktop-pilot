@@ -11,7 +11,8 @@ enum DesktopPilotEntry {
       exit(NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv))
     }
     let command = Array(args.dropFirst())
-    let allowed = command == ["list_windows"] || (
+    let allowed = command == ["list_windows"] || command == ["native-pool","session"] ||
+      command == ["native-pool","--write","session"] || (
       (command.count == 3 || command.count == 4) &&
       (command[0] == "web" || (["auto","web-only"].contains(command[0]) && command.last == "session")) && (UInt32(command[1]) ?? 0) > 0 &&
       (command.count == 3 || command[2] == "--write") &&
@@ -20,7 +21,7 @@ enum DesktopPilotEntry {
     let worker = Process()
     worker.executableURL = executable.deletingLastPathComponent().appendingPathComponent("pilot-cli")
     worker.arguments = ["--local"] + command
-    if command.first == "auto" {
+    if command.first == "auto" || command.first == "native-pool" {
       var environment = ProcessInfo.processInfo.environment
       environment["PILOT_LOCAL_AX_ONLY"] = "1"
       environment["PILOT_AX_TRANSITIONS"] = "1"

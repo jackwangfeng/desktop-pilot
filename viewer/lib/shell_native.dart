@@ -12,6 +12,7 @@ import 'pilot_theme.dart';
 import 'client_native.dart';
 import 'access_dialog.dart';
 import 'share_settings.dart';
+import 'windows_service.dart';
 import 'resident_share.dart';
 import 'pilot_update.dart';
 import 'share_setup.dart';
@@ -93,6 +94,119 @@ class _Desktop extends StatefulWidget {
 class _DesktopState extends State<_Desktop> {
   static const _window = MethodChannel('desktop_pilot/window');
   NativeCallable<Void Function()>? _closeListener;
+  NativeCallable<Void Function()>? _serviceStop;
+  Timer? _servicePoll;
+  BrokerResult? _broker;
+  bool _checkingService = false, _stoppingService = false;
+  int _serviceEpoch = 0;
+
+  int _serviceState() {
+    if (!Platform.isWindows) return 0;
+    final dll = DynamicLibrary.executable();
+    if (!dll.providesSymbol('pilot_service_state')) return -1;
+    return dll.lookupFunction<Int32 Function(), int Function()>(
+      'pilot_service_state',
+    )();
+  }
+
+  late int _scm = _serviceState();
+  bool _parallel = false;
+  bool get _managed => _scm != 0 || _parallel;
+  bool get _listening =>
+      _scm == 2 &&
+      _broker?.state == BrokerState.running &&
+      _broker?.endpoint != null;
+
+  Future<void> _refreshService() async {
+    if (!mounted ||
+        !Platform.isWindows ||
+        _checkingService ||
+        _stoppingService) {
+      return;
+    }
+    final state = _serviceState();
+    if (state != _scm) {
+      if (state != 0) {
+        _cancelResident();
+        if (active && !_parallel) _stop();
+      }
+      setState(() {
+        _scm = state;
+        _broker = null;
+      });
+    }
+    if (!_managed) return;
+    final epoch = ++_serviceEpoch;
+    _checkingService = true;
+    try {
+      final result = await runBroker(
+        BrokerAction.status,
+        null,
+        0,
+        false,
+        false,
+      ).timeout(const Duration(seconds: 15));
+      if (mounted && epoch == _serviceEpoch && _broker != result) {
+        setState(() => _broker = result);
+      }
+    } catch (_) {
+      if (mounted && epoch == _serviceEpoch && _broker != null) {
+        setState(() => _broker = null);
+      }
+    } finally {
+      _checkingService = false;
+    }
+  }
+
+  Future<void> _quitClient() async {
+    final finish = DynamicLibrary.executable()
+        .lookupFunction<Void Function(Int32), void Function(int)>(
+          'pilot_exit_result',
+        );
+    if (_stoppingService || !mounted) {
+      finish(0);
+      return;
+    }
+    ++_serviceEpoch;
+    _stoppingService = true;
+    var stopped = false;
+    try {
+      stopped = await quitBroker();
+    } catch (_) {
+      // The native runner restores the hidden window and reports the failure.
+    } finally {
+      _stoppingService = false;
+      finish(stopped ? 1 : 0);
+      if (!stopped) unawaited(_refreshService());
+    }
+  }
+
+  Future<void> _stopService() async {
+    if (!mounted || _stoppingService) return;
+    ++_serviceEpoch;
+    _stoppingService = true;
+    try {
+      final result = await disableBroker(context);
+      if (mounted && result != null) {
+        setState(() {
+          _broker = result;
+          _scm = _serviceState();
+        });
+        _error('常驻服务已停用，客户端仍可连接其他设备。');
+      }
+    } catch (e) {
+      if (mounted) {
+        _error(
+          e is StateError && e.message == '24'
+              ? '已取消管理员授权。'
+              : '未确认服务已停止，请检查常驻服务状态。',
+        );
+      }
+    } finally {
+      _stoppingService = false;
+      unawaited(_refreshService());
+    }
+  }
 
   void _windowClosed() {
     if (mounted && connected) _disconnect();
@@ -188,7 +302,53 @@ class _DesktopState extends State<_Desktop> {
     _result(call());
   }
 
-  Future<void> _editSettings() async {
+  Future<void> _editBroker() async {
+    if (_stoppingService) return;
+    ++_serviceEpoch;
+    _stoppingService = true;
+    try {
+      final result = await showDialog<BrokerResult>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => BrokerSettings(
+          port: int.tryParse(_broker?.endpoint?.split(':').last ?? ''),
+        ),
+      );
+      if (mounted && result != null) {
+        setState(() {
+          _broker = result;
+          _scm = _serviceState();
+        });
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已保存常驻服务设置')));
+      }
+    } finally {
+      _stoppingService = false;
+      unawaited(_refreshService());
+    }
+  }
+
+  Future<void> _manageService() async {
+    if (active && !_parallel) {
+      _error('请先停止普通共享，再管理常驻服务。');
+      return;
+    }
+    _cancelResident();
+    final ips = (_readPreferences()['ips'] as List? ?? const [])
+        .whereType<String>()
+        .where(privateAddress)
+        .toSet()
+        .toList();
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => WindowsServiceDialog(ips: ips),
+    );
+    await _refreshService();
+  }
+
+  Future<void> _editSettings({bool passwordOnly = false}) async {
     final session = sharing;
     final liveIp = _liveCopyIp;
     final current = _readPreferences();
@@ -200,6 +360,7 @@ class _DesktopState extends State<_Desktop> {
       context: context,
       barrierDismissible: false,
       builder: (_) => ShareSettings(
+        passwordOnly: passwordOnly,
         port: current['port'],
         autoPort: current['autoPort'] == true,
         fixed: current['fixed'] == true,
@@ -215,9 +376,23 @@ class _DesktopState extends State<_Desktop> {
     if (next != null && mounted) {
       setState(() {
         preferences = next;
-        accessInfo?['fixed'] = next['fixed'];
+        // A temporary-only invitation has no persistent verifier, even if
+        // one is saved for later sessions while this invitation is live.
+        if (!_parallel) accessInfo?['fixed'] = next['fixed'];
       });
       if (next['startup'] == null || next['fixed'] != true) _cancelResident();
+      if (passwordOnly) {
+        _syncAccess();
+        final stored = next['fixed'] == true;
+        _error(
+          !stored
+              ? '已关闭普通共享永久密码'
+              : _parallel && accessInfo?['fixed'] != true
+              ? '永久密码已保存，本次邀请的登录方式不变。'
+              : '普通共享永久密码已保存',
+        );
+        return;
+      }
       final old = current['startup'];
       final updated = next['startup'];
       final wasOn = old?['copyOut'] == true;
@@ -292,16 +467,18 @@ class _DesktopState extends State<_Desktop> {
     }
   }
 
-  Widget _accessButton() => OutlinedButton.icon(
-    onPressed: () => showDialog<void>(
-      context: context,
-      builder: (_) => AccessDialog(
-        id: deviceId!,
-        initial: accessInfo?['password'] == null ? null : accessInfo,
-        issue: _generate,
-        status: _relayStatus,
-      ),
+  Future<void> _showAccess() => showDialog<void>(
+    context: context,
+    builder: (_) => AccessDialog(
+      id: deviceId!,
+      initial: accessInfo?['password'] == null ? null : accessInfo,
+      issue: _generate,
+      status: _relayStatus,
     ),
+  );
+
+  Widget _accessButton() => OutlinedButton.icon(
+    onPressed: _showAccess,
     icon: const Icon(Icons.key_rounded),
     label: const Text('ID 与密码'),
   );
@@ -382,6 +559,20 @@ class _DesktopState extends State<_Desktop> {
       _closeListener = NativeCallable<Void Function()>.listener(_windowClosed);
       _closeListener!.keepIsolateAlive = false;
       _onClose(_closeListener!.nativeFunction);
+      final dll = DynamicLibrary.executable();
+      if (dll.providesSymbol('pilot_on_service_stop')) {
+        _serviceStop = NativeCallable<Void Function()>.listener(_quitClient);
+        _serviceStop!.keepIsolateAlive = false;
+        dll.lookupFunction<
+          Void Function(Pointer<NativeFunction<Void Function()>>),
+          void Function(Pointer<NativeFunction<Void Function()>>)
+        >('pilot_on_service_stop')(_serviceStop!.nativeFunction);
+      }
+      _servicePoll = Timer.periodic(
+        const Duration(seconds: 20),
+        (_) => _refreshService(),
+      );
+      unawaited(_refreshService());
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !connected) checkPilotUpdate(context, automatic: true);
@@ -402,7 +593,7 @@ class _DesktopState extends State<_Desktop> {
     };
     if (Platform.isMacOS && Platform.environment['PILOT_SHOW_SHARE'] == '1') {
       WidgetsBinding.instance.addPostFrameCallback((_) => _share());
-    } else if (supportsSharing && !connected) {
+    } else if (supportsSharing && !connected && !_managed) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || connected || active || preferences['fixed'] != true) {
           return;
@@ -421,6 +612,15 @@ class _DesktopState extends State<_Desktop> {
   void dispose() {
     _cancelResident();
     if (Platform.isMacOS) _window.setMethodCallHandler(null);
+    ++_serviceEpoch;
+    _servicePoll?.cancel();
+    if (_serviceStop != null) {
+      DynamicLibrary.executable().lookupFunction<
+        Void Function(Pointer<NativeFunction<Void Function()>>),
+        void Function(Pointer<NativeFunction<Void Function()>>)
+      >('pilot_on_service_stop')(nullptr);
+      _serviceStop!.close();
+    }
     if (_closeListener != null) {
       _onClose(nullptr);
       _closeListener!.close();
@@ -490,7 +690,11 @@ class _DesktopState extends State<_Desktop> {
     _clearSharing();
   }
 
+  bool _desktopPaused = false;
+
   void _clearSharing() {
+    _parallel = false;
+    _desktopPaused = false;
     sharePoll?.cancel();
     sharePoll = null;
     accessInfo = null;
@@ -510,7 +714,11 @@ class _DesktopState extends State<_Desktop> {
     );
     sharePoll = Timer.periodic(const Duration(milliseconds: 500), (_) {
       if (!mounted) return;
-      if (query() != 0) {
+      final state = query();
+      if (state != 0) {
+        if (_desktopPaused != (state == 2)) {
+          setState(() => _desktopPaused = state == 2);
+        }
         _syncAccess();
         return;
       }
@@ -589,8 +797,19 @@ class _DesktopState extends State<_Desktop> {
     );
   }
 
-  Future<void> _share({Map<String, dynamic>? startup, int? generation}) async {
+  Future<void> _share({
+    Map<String, dynamic>? startup,
+    int? generation,
+    bool byId = false,
+  }) async {
     final automatic = startup != null;
+    if (Platform.isWindows &&
+        automatic &&
+        (_scm != 0 || _serviceState() != 0)) {
+      _cancelResident();
+
+      return;
+    }
     try {
       preferences = _readPreferences();
       if (!automatic && !active && !loadingOptions) _cancelResident();
@@ -700,13 +919,21 @@ class _DesktopState extends State<_Desktop> {
         bool audio = false;
         bool clipboard = false;
         bool copyOut = false;
+        bool relay = false;
+        bool fixed = false;
         if (automatic) {
           ip = requested;
           scope = ShareScope.desktop;
           write = startup['control'] == true;
           copyOut = write && startup['copyOut'] == true;
         }
+        final invitationOnly =
+            Platform.isWindows && !automatic && _serviceState() != 0;
         if (!automatic) {
+          if (byId && ips.isEmpty) {
+            _error('未找到可用于 ID 共享的局域网地址。');
+            return;
+          }
           final selection = await showDialog<ShareSelection>(
             context: context,
             builder: (_) => ShareSetupDialog(
@@ -717,8 +944,10 @@ class _DesktopState extends State<_Desktop> {
               scope: scope,
               ip: ip,
               xid: xid,
+              invitationOnly: invitationOnly,
+              startWithRelay: byId,
               preferences: () => preferences,
-              editSettings: _editSettings,
+              editSettings: () => _editSettings(passwordOnly: invitationOnly),
               stopHint: stopHint,
             ),
           );
@@ -733,12 +962,14 @@ class _DesktopState extends State<_Desktop> {
             :audio,
             :clipboard,
             :copyOut,
+            :relay,
+            :fixed,
           ) = selection;
         }
         final entire = scope == ShareScope.desktop;
         ai = ai && !entire && ip != null;
         final aiDesktop = ai && scope == ShareScope.windows;
-        write = write && (ai || (entire ? ip != null : ip == null));
+        write = write && (!entire || ip != null);
         if (ai) {
           final title = choices.firstWhere((w) => w['xid'] == xid)['title'];
           final target = aiDesktop
@@ -780,7 +1011,7 @@ class _DesktopState extends State<_Desktop> {
               content: SizedBox(
                 width: 400,
                 child: Text(
-                  '${label(monitor)}\n获得邀请链接的人可以操作鼠标和键盘、打开文件或修改系统设置。请只将链接发给你信任的人。'
+                  '${label(monitor)}\n获得邀请链接的人可以操作鼠标和键盘、打开文件或修改系统设置。密码登录的 AI 也可读取控件、填表和点击。仅向可信设备提供密码或邀请。'
                   '${copyOut ? '\n\n新复制的文本将自动发送到控制端，可能包含密码和验证码。' : ''}'
                   '${clipboard ? '\n\n已允许读写文本剪贴板，可能包含密码或验证码。' : ''}\n\n$stopHint。',
                 ),
@@ -799,6 +1030,12 @@ class _DesktopState extends State<_Desktop> {
             ),
           );
           if (allow != true || !mounted) return;
+        }
+        if (!mounted) return;
+        if ((_serviceState() != 0) != invitationOnly) {
+          await _refreshService();
+          if (mounted) _error('常驻服务状态已变化，请重新选择共享范围。');
+          return;
         }
         final bind = ip == null ? 0 : _bind(ip);
         final Pointer<Uint8> result;
@@ -830,53 +1067,65 @@ class _DesktopState extends State<_Desktop> {
         var uri = _result(result)['uri'] as String;
         if (ip != null && !ai) {
           try {
-            final direct = _host
-                .lookupFunction<
-                  Pointer<Uint8> Function(Uint32),
-                  Pointer<Uint8> Function(int)
-                >('host_direct');
-            try {
-              uri = _result(direct(bind))['uri'] as String;
-            } on StateError catch (error) {
-              if (automatic ||
-                  preferences['autoPort'] != false ||
-                  !{'port_in_use', 'port_denied'}.contains(error.message) ||
-                  !mounted) {
-                rethrow;
+            if (invitationOnly) {
+              final invite = _host
+                  .lookupFunction<
+                    Pointer<Uint8> Function(Uint32, Uint32),
+                    Pointer<Uint8> Function(int, int)
+                  >(fixed ? 'host_invite_fixed' : 'host_invite');
+              final preferDefault =
+                  _listening && !_broker!.endpoint!.endsWith(':21118');
+              uri =
+                  _result(invite(bind, preferDefault ? 1 : 0))['uri'] as String;
+            } else {
+              final direct = _host
+                  .lookupFunction<
+                    Pointer<Uint8> Function(Uint32),
+                    Pointer<Uint8> Function(int)
+                  >('host_direct');
+              try {
+                uri = _result(direct(bind))['uri'] as String;
+              } on StateError catch (error) {
+                if (automatic ||
+                    preferences['autoPort'] != false ||
+                    !{'port_in_use', 'port_denied'}.contains(error.message) ||
+                    !mounted) {
+                  rethrow;
+                }
+                final port = preferences['port'] as int;
+                final retry = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: Text('端口 $port 无法使用'),
+                    content: Text(shareFailure(error, port)),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('取消'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('改为自动并重试'),
+                      ),
+                    ],
+                  ),
+                );
+                if (!mounted || retry != true) {
+                  _stop();
+                  return;
+                }
+                preferences = await saveShareSettings({
+                  'port': port,
+                  'autoPort': true,
+                });
+                if (!mounted) {
+                  _stop();
+                  return;
+                }
+                uri = _result(direct(bind))['uri'] as String;
               }
-              final port = preferences['port'] as int;
-              final retry = await showDialog<bool>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  title: Text('端口 $port 无法使用'),
-                  content: Text(shareFailure(error, port)),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: const Text('取消'),
-                    ),
-                    FilledButton(
-                      onPressed: () => Navigator.pop(ctx, true),
-                      child: const Text('改为自动并重试'),
-                    ),
-                  ],
-                ),
-              );
-              if (!mounted || retry != true) {
-                _stop();
-                return;
-              }
-              preferences = await saveShareSettings({
-                'port': port,
-                'autoPort': true,
-              });
-              if (!mounted) {
-                _stop();
-                return;
-              }
-              uri = _result(direct(bind))['uri'] as String;
+              preferences = _readPreferences();
             }
-            preferences = _readPreferences();
             if (entire && write && copyOut) {
               _setCopyOut(true);
             }
@@ -908,6 +1157,7 @@ class _DesktopState extends State<_Desktop> {
           rethrow;
         }
         setState(() {
+          _parallel = invitationOnly;
           sharing = uri;
           shareScope = scope;
           monitorLabel = entire ? label(monitor) : '';
@@ -919,6 +1169,17 @@ class _DesktopState extends State<_Desktop> {
               : null;
           shareClipboard = clipboard && write && entire && ip != null;
         });
+        if (invitationOnly && relay && !ai && ip != null) {
+          try {
+            _generate(int.parse(deviceId!));
+          } catch (_) {
+            setState(_stop);
+            _error('未能开启 ID 共享，已关闭本次邀请。');
+            return;
+          }
+          await _showAccess();
+          return;
+        }
       }
       if (!mounted) return;
       if (automatic) {
@@ -976,7 +1237,9 @@ class _DesktopState extends State<_Desktop> {
                   ),
                 ],
                 const SizedBox(height: 12),
-                const Text('仅发给可信设备。停止共享后链接失效。'),
+                Text(
+                  _parallel ? '仅发给可信设备。结束邀请不会中断常驻服务。' : '仅发给可信设备。停止共享后链接失效。',
+                ),
                 const SizedBox(height: 16),
                 Wrap(
                   spacing: 10,
@@ -1024,7 +1287,7 @@ class _DesktopState extends State<_Desktop> {
                 setState(_stop);
                 Navigator.pop(ctx);
               },
-              child: const Text('停止共享'),
+              child: Text(_parallel ? '结束本次邀请' : '停止共享'),
             ),
           ],
         ),
@@ -1123,6 +1386,8 @@ class _DesktopState extends State<_Desktop> {
           ? '桌面共享 · $shareMode'
           : active
           ? '正在共享 · 管理'
+          : _managed
+          ? '发起临时邀请'
           : '共享本机',
     ),
   );
@@ -1130,7 +1395,12 @@ class _DesktopState extends State<_Desktop> {
   Widget _home() {
     return ConnectionHome(
       machine: Platform.localHostname,
-      active: active,
+      active: _managed ? _listening : active,
+      serviceManaged: _managed,
+      editPassword: supportsSharing
+          ? () => _editSettings(passwordOnly: true)
+          : null,
+      hasPassword: supportsSharing && preferences['fixed'] == true,
       deviceId: deviceId,
       address: address,
       fieldFocus: fieldFocus,
@@ -1183,10 +1453,95 @@ class _DesktopState extends State<_Desktop> {
       transfer: supportsSharing
           ? const FileTransferButton(labeled: true)
           : null,
-      sharing: supportsSharing
+      sharing: _managed
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (!active)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('允许 ID 中继'),
+                    subtitle: const Text('可使用普通共享永久密码或一次性密码'),
+                    value: false,
+                    onChanged: loadingOptions
+                        ? null
+                        : (_) => _share(byId: true),
+                  )
+                else ...[
+                  if (_desktopPaused)
+                    const Text('邀请画面和控制已暂停', style: pilotNote),
+                  if (sharing!.startsWith('pilot+tls://')) ...[
+                    HostAccess(
+                      address: Uri.parse(sharing!).authority,
+                      active: true,
+                      info: accessInfo,
+                      fixed: accessInfo?['fixed'] == true,
+                      relay: relayState,
+                      issue: _refreshPassword,
+                      edit: _editSettings,
+                      invitationOnly: true,
+                    ),
+                  ] else
+                    Text(
+                      aiActive ? 'AI 专用邀请不使用本机 ID' : '仅本机邀请不使用本机 ID',
+                      style: pilotNote,
+                    ),
+                  if (desktopActive || aiActive)
+                    const Text(stopHint, style: pilotNote),
+                ],
+                _shareButton(),
+                if (active)
+                  TextButton.icon(
+                    onPressed: () => setState(_stop),
+                    icon: const Icon(Icons.link_off),
+                    label: const Text('结束本次邀请'),
+                  ),
+                const Divider(),
+                const Text(
+                  '常驻服务',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                HostAccess(
+                  address: _listening ? _broker!.endpoint! : '',
+                  fixed: _listening,
+                  active: _listening,
+                  info: null,
+                  relay: 0,
+                  edit: _editBroker,
+                  service: _manageService,
+                  issue: (_) => _manageService(),
+                  managed: true,
+                  servicePin: _broker?.pin,
+                  serviceStatus: _scm == 1
+                      ? '常驻服务已停用'
+                      : _scm == 3
+                      ? '服务状态变化中'
+                      : !_listening
+                      ? '尚未确认服务监听地址'
+                      : switch (_broker?.desktop) {
+                          'running' =>
+                            _broker?.system == true
+                                ? '系统模式 · 桌面进程运行中'
+                                : '桌面进程运行中',
+                          'missing' => '桌面进程未运行',
+                          'starting' => '正在等待桌面进程',
+                          _ => '请检查桌面进程状态',
+                        },
+                ),
+                if (_scm == 2)
+                  TextButton.icon(
+                    onPressed: _stopService,
+                    icon: const Icon(Icons.stop_screen_share_outlined),
+                    label: const Text('停用常驻服务'),
+                  ),
+              ],
+            )
+          : supportsSharing
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_desktopPaused)
+                  const Text('桌面暂不可用，已暂停画面和控制。原显示器恢复后可重新连接。', style: pilotNote),
                 HostAccess(
                   address: previewAddress,
                   active: active,
@@ -1194,6 +1549,7 @@ class _DesktopState extends State<_Desktop> {
                   fixed: accessInfo?['fixed'] ?? preferences['fixed'] == true,
                   relay: relayState,
                   edit: _editSettings,
+                  service: Platform.isWindows ? _manageService : null,
                   issue: _refreshPassword,
                 ),
                 if (preferences['startup'] != null)
@@ -1285,7 +1641,9 @@ class _DesktopState extends State<_Desktop> {
                         if (supportsSharing) ...[
                           const FileTransferButton(),
                           IconButton(
-                            tooltip: macSharing
+                            tooltip: _managed
+                                ? (active ? '管理临时邀请' : '发起临时邀请')
+                                : macSharing
                                 ? '正在共享 · 管理'
                                 : active
                                 ? '管理共享 · $shareMode'

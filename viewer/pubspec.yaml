@@ -1,7 +1,7 @@
 name: pilot_viewer
 description: "DesktopPilot Live viewer"
 publish_to: 'none'
-version: 0.18.4+79
+version: 0.20.0+96
 
 environment:
   sdk: ^3.10.7

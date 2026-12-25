@@ -1,6 +1,7 @@
 //! Task routing and immutable, verified revisions. No retry after dispatch.
 mod recovery;
-mod semantic;
+pub(crate) mod semantic;
+pub use semantic::bind_goal;
 mod transfer;
 use super::*;
 use crate::visual::{Vision, Visual};
@@ -20,6 +21,7 @@ pub struct Transfer {
 pub struct Options {
     pub transfer: Option<Transfer>,
     pub auto_transfer: bool,
+    pub field_aliases: Option<Vec<Vec<String>>>,
     pub anchor: Option<(String, String)>,
     pub visual_anchor: Option<[u32; 2]>,
     pub repair: bool,
@@ -82,6 +84,12 @@ struct OncePerRequest<'a> {
     journal: Option<recovery::Journal>,
 }
 impl Executor for OncePerRequest<'_> {
+    fn lease_started(&self) -> Option<Instant> {
+        self.inner.lease_started()
+    }
+    fn carry_poll(&mut self, turn: u32) -> bool {
+        self.inner.carry_poll(turn)
+    }
     fn capabilities(&self) -> Capabilities {
         self.inner.capabilities()
     }
@@ -312,6 +320,11 @@ pub fn execute<P: ModelProvider>(
     }
     let exact_id = intent(task, caps.scope, &values)?;
     let (form_id, buttons) = semantic::form_id(task, caps.scope, &values).unzip();
+    let aliases = match &options.field_aliases {
+        Some(groups) if options.auto_transfer => transfer::aliases(groups)?,
+        Some(_) => return Err("invalid_field_aliases"),
+        None => BTreeMap::new(),
+    };
     if (options.auto_transfer || options.transfer.is_some())
         && ((options.auto_transfer && options.transfer.is_some())
             || form_id.is_none()
@@ -437,6 +450,7 @@ pub fn execute<P: ModelProvider>(
         return Err("recovery_requires_skill");
     }
     let mut stats = None;
+    let mut routes = None;
     let (outcome, new, mode) = if let Some(frame) = frame {
         let (point, replay) = match plan {
             Some(Plan::Visual(s)) => {
@@ -487,7 +501,7 @@ pub fn execute<P: ModelProvider>(
                 anchor,
                 &obs,
             )?,
-            None => transfer::discover(dir, task, caps.scope, anchor, &obs)?,
+            None => transfer::discover(dir, task, caps.scope, anchor, &obs, &aliases)?,
         };
         let mut player = skill.bind(task, caps.scope, values)?;
         let outcome = run_from(
@@ -585,6 +599,7 @@ pub fn execute<P: ModelProvider>(
             Some((observed, obs, buttons)),
         );
         stats = model.form_stats();
+        routes = model.route_stats();
         (
             result,
             Some(Plan::Controls(skill)),
@@ -596,6 +611,10 @@ pub fn execute<P: ModelProvider>(
     if mode == "transfer" {
         result["automatic_transfer"] = options.auto_transfer.into();
         result["requests"] = json!(0);
+    }
+    if let Some((fast, reviews)) = routes {
+        result["fast_requests"] = json!(fast);
+        result["reviews"] = json!(reviews);
     }
     if let Some((requests, fields)) = stats {
         result["requests"] = json!(requests);

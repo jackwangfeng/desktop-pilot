@@ -105,7 +105,7 @@ impl Display {
                 dpi: (dx, dy),
             };
             if !current.valid() {
-                return Err("desktop_unavailable");
+                return Err("display_probe");
             }
             Ok(current)
         }
@@ -150,9 +150,31 @@ impl Display {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SIMULATED_ERROR: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    pub(crate) static UNAVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn check_desktop() -> Result<()> {
+    #[cfg(test)]
+    if let Some(error) = SIMULATED_ERROR.get() {
+        return Err(error);
+    }
+    #[cfg(test)]
+    if UNAVAILABLE.get() {
+        return Err("desktop_unavailable");
+    }
     // Fail closed if this is no longer the input desktop.
-    unsafe { GetCursorPos(&mut POINT::default()).map_err(|_| "desktop_unavailable") }
+    unsafe {
+        GetCursorPos(&mut POINT::default()).map_err(|e| {
+            if e.code() == windows::core::HRESULT::from_win32(5) {
+                "desktop_access"
+            } else {
+                "desktop_unavailable"
+            }
+        })
+    }
 }
 
 fn monitors() -> Result<Vec<Display>> {
@@ -183,7 +205,7 @@ fn monitors() -> Result<Vec<Display>> {
     }
     .as_bool()
     {
-        return Err("desktop_unavailable");
+        return Err("display_probe");
     }
     items.sort_by_key(|d| (!d.primary, d.origin));
     Ok(items)
@@ -640,7 +662,7 @@ impl Capture {
                     } else {
                         let dc = GetDC(None);
                         if dc.is_invalid() {
-                            return Err("desktop_unavailable");
+                            return Err("capture_failed");
                         }
                         desktop = Desktop(dc);
                         (desktop.0, x, y, SRCCOPY | CAPTUREBLT)

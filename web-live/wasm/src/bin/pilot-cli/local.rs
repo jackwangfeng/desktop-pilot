@@ -25,7 +25,7 @@ pub(super) fn start(args: &[String]) -> io::Result<Option<Agent>> {
     Ok(Some(scoped(native::open(xid, write)?, write)))
 }
 
-fn scoped(mut host: Host, write: bool) -> Agent {
+pub(super) fn scoped(mut host: Host, write: bool) -> Agent {
     Agent::local(move |msg| {
         match msg["op"].as_str() {
             Some("live" | "list_windows") => (),
@@ -264,6 +264,9 @@ pub(super) fn web(args: &[String], input: impl BufRead) -> io::Result<()> {
 /// Internal control-only session. Bind one host before exposing any observations.
 #[cfg(target_os = "macos")]
 pub(super) fn routed(args: &[String], input: impl BufRead) -> io::Result<()> {
+    if args[0] == "native-pool" {
+        return native_pool::run(args, input, native::call);
+    }
     let (xid, write, script) = web_script::parse_args(&args[1..])?;
     if script {
         return Err(io::Error::other("expected session"));

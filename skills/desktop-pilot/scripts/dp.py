@@ -50,13 +50,35 @@ def locate():
 
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
-        print("dp.py doctor | {cli,agent,resident,mcp} [native arguments...]")
+        print("dp.py doctor | desktop ADDRESS --guide --pin HEX [--via ALIAS] [--write] | {cli,agent,resident,mcp} [native arguments...]")
+        if os.name == "posix":
+            print("Reuse: session list | session look | session send | session type VIEW | session type_and_enter VIEW | session paste VIEW | session quit")
+            print("Multi-step desktop goals: desktop-pilot-task --auto --help")
+            print("Standard MCP: mcp --login-file PATH [--desktop [--write]] | mcp --invite-file PATH")
+            print("Form: do (--login-file PATH | --invite-file PATH) --planner PROFILE --write 'GOAL' (or - for stdin)")
+            print("One task: task (--login-file PATH | --invite-file PATH) --planner PROFILE --write < task.json")
+            print("Planner MCP: mcp (--login-file PATH | --invite-file PATH) --planner PROFILE --write")
         return 0
     tool, *args = argv
-    if tool not in (*TOOLS, "doctor") or (tool == "doctor" and args):
+    if tool == "session":
+        sys.dont_write_bytecode = True
+        from guide_session import manage
+        return manage(args)
+    if tool not in (*TOOLS, "doctor", "desktop", "task", "do") or (tool == "doctor" and args):
         raise ValueError("unknown command or unexpected doctor arguments")
     paths = locate()
+    if tool == "desktop":
+        sys.dont_write_bytecode = True
+        from desktop_session import session
+        return session(paths["cli"], args)
     if tool == "doctor":
+        help_text = subprocess.check_output(
+            [paths["cli"], "--help"], stdin=subprocess.DEVNULL, timeout=10
+        )
+        password = all(flag in help_text for flag in (b"--password-stdin", b"--fingerprint"))
+        guide = b"Desktop guide:" in help_text
+        mode = " --guide" if guide else ""
+        next_step = "Follow next." if guide else "Use JSON actions with frame."
         output = subprocess.check_output(
             [paths["agent"], "--capabilities"], stdin=subprocess.DEVNULL, timeout=10
         )
@@ -64,7 +86,25 @@ def main(argv):
             json.dumps(
                 {
                     "platform": sys.platform,
+                    "mcp_private_file": os.name == "posix",
                     "bin": str(paths["agent"].parent),
+                    "resolved_bin": str(paths["cli"].resolve().parent),
+                    "cli_password_login": password,
+                    "cli_remote_desktop": b"--password-stdin --desktop" in help_text,
+                    "cli_desktop_keepalive": b"Desktop keepalive:" in help_text,
+                    "cli_ssh_jump": os.name == "posix" and b"--via SSH_ALIAS" in help_text and bool(shutil.which("ssh")),
+                    "desktop_guide": guide,
+                    "guide_sessions": guide and os.name == "posix" and bool(os.getenv("CODEX_THREAD_ID")),
+                    "desktop_task_hint": "For a multi-step desktop goal with a verifiable result prefer desktop-pilot-task --auto. For manual actions reuse session list / look / send.",
+                    "cli_app_actions": b"open_app, focus_window, wait_window" in help_text,
+                    "desktop_controls": b"mode=controls" in help_text,
+                    "desktop_guard": "target-v1" if b"Desktop guide: target-v1" in help_text else None,
+                    "desktop_hint": f"dp.py desktop ADDRESS{mode} --pin VERIFIED_HEX [--via ALIAS] [--write]. Supply only the password on stdin line 1. {next_step} Keep this session open." if b"--password-stdin --desktop" in help_text else None,
+                    "login_hint": (
+                        "Verify --fingerprint. For full desktop follow desktop_hint. Window mode uses cli --password-stdin session."
+                        if password
+                        else "Upgrade the local CLI to 0.18.5+ for password login. Do not use a password as an invitation."
+                    ),
                     "tools": list(paths),
                     "capabilities": json.loads(output),
                 },
@@ -74,6 +114,14 @@ def main(argv):
         return 0
     if any("pilot+ai://" in arg.lower() for arg in args):
         raise ValueError("Supply AI invitations through --invite-stdin, never argv")
+    if tool in ("task","do"):
+        sys.dont_write_bytecode = True
+        from mcp_stdio import run_task
+        return run_task(paths["agent"], args, goal_only=tool == "do")
+    if tool == "mcp" and args[:1] in (["--login-file"], ["--invite-file"]):
+        sys.dont_write_bytecode = True
+        from mcp_stdio import start
+        return start(paths["mcp"], args, paths["agent"])
     command = [str(paths[tool]), *args]
     if os.name == "nt":
         return subprocess.call(command)

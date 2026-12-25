@@ -436,6 +436,8 @@ class _AccessDialogState extends State<AccessDialog> {
             }),
           ),
           if (relay) _info('本机 ID', groupCode(widget.id, 3)),
+          if (issued?['fixed'] == true)
+            const Text('普通共享永久密码已启用，重新生成只会更新一次性密码。'),
           if (issued != null) ...[
             _info('局域网地址', issued!['address']),
             _info('安全码', safetyCode(issued!['fingerprint'])),

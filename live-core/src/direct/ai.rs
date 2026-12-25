@@ -9,7 +9,10 @@ pub(super) struct Invitation {
     deadline: Instant,
     pin: Mutex<Option<Value>>,
 }
-struct Lease {
+type PasswordLogin = ([u8; 32], BufReader<Box<dyn Channel>>);
+
+#[derive(Clone)]
+pub(super) struct Lease {
     at: Instant,
     external: String,
     internal: String,
@@ -104,6 +107,86 @@ impl Directory {
     }
 }
 
+// Password sessions own a fresh, connection-local capability. Never accept
+// a viewer bearer or an invitation on this ALPN, or stop the host on handoff.
+pub(super) fn password_session(
+    hub: &Hub,
+    mut reader: Transport,
+    peer: Arc<Peer>,
+) -> io::Result<()> {
+    if !matches!(reader, Transport::Native(_)) {
+        return Ok(());
+    }
+    let login: Value = serde_json::from_slice(&reader.read()?)?;
+    if login["op"] != "login" {
+        return reader.reject("unauthorized");
+    }
+    let Ok(guard) = hub.viewer.try_lock() else {
+        return reader.reject("busy");
+    };
+    let admitted = {
+        // Same lock order as access_info. Never hold either lock across network I/O.
+        let mut access = hub.access.lock().unwrap();
+        let mut viewers = hub.viewers.lock().unwrap();
+        viewers.prune();
+        if viewers.0.is_empty() {
+            access.check(&login).map(|()| {
+                viewers.admit(&peer, super::Seat::Native);
+            })
+        } else {
+            Err("busy")
+        }
+    };
+    if let Err(e) = admitted {
+        return reader.reject(e);
+    }
+    if hub.stopped.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    if hub.desktop_paused.load(Ordering::Acquire) {
+        return reader.reject("desktop_paused");
+    }
+    let mut source = match hub.source.connect(&peer) {
+        Ok(s) => s,
+        Err(_) if matches!(hub.source, Source::Resident(_)) => {
+            return reader.reject("desktop_paused");
+        }
+        Err(e) => return Err(e),
+    };
+    let mut req = hub.source.request(None);
+    req["op"] = json!("password_ai");
+    writeln!(source.get_mut(), "{req}")?;
+    let grant: Value = serde_json::from_slice(&line(&mut source, 4096)?)?;
+    let Some(writable) = grant["writable"].as_bool() else {
+        return reader.reject("unsupported_ai_scope");
+    };
+    if grant["ok"] != true || !matches!(grant["scope"].as_str(), Some("single" | "desktop")) {
+        return reader.reject("unsupported_ai_scope");
+    }
+    let invite = if grant["scope"] == "desktop" {
+        Invitation::desktop(writable)
+    } else {
+        Invitation::new(writable)
+    };
+    let mut random = [0u8; 32];
+    getrandom::fill(&mut random).map_err(|_| io::Error::other("entropy unavailable"))?;
+    let token = format!("{:x}", Sha256::digest(random));
+    peer.authenticated.store(true, Ordering::Release);
+    reader
+        .tls()
+        .sock
+        .set_read_timeout(Some(Duration::from_secs(120)))?;
+    reader.send(&json!({"ok":true,"token":token,"scope":grant["scope"],"writable":writable}))?;
+    let result = invite.run(
+        hub,
+        reader,
+        peer,
+        Some((Sha256::digest(token.as_bytes()).into(), source)),
+    );
+    drop(guard);
+    result
+}
+
 impl Invitation {
     pub(super) fn new(writable: bool) -> Self {
         Self {
@@ -145,9 +228,9 @@ impl Invitation {
             return Err(bad());
         }
         let mut out = if raw["controls_only"] == true {
-            if !raw["controls"]
+            if raw["controls"]
                 .as_array()
-                .is_some_and(|rows| rows.len() <= 512)
+                .is_none_or(|rows| rows.len() > 512)
             {
                 return Err(bad());
             }
@@ -265,31 +348,10 @@ impl Invitation {
         if !self.writable {
             return Err("read_only");
         }
-        if fields
-            .keys()
-            .any(|k| !matches!(k.as_str(), "op" | "token" | "id" | "frame" | "value"))
-        {
-            return Err("bad_request");
-        }
         let l = lease
             .filter(|l| l.at.elapsed() < Duration::from_secs(15) && q["frame"] == l.external)
             .ok_or("expired_frame")?;
-        let (id, ops) = q["id"]
-            .as_str()
-            .and_then(|a| l.actions.get(a))
-            .ok_or("invalid_control")?;
-        if !ops.iter().any(|op| q["op"] == *op) {
-            return Err("invalid_action");
-        }
-        if if q["op"] == "invoke" {
-            !q["value"].is_null()
-        } else {
-            !q["value"].as_str().is_some_and(|s| {
-                !s.is_empty() && s.chars().count() <= 256 && !s.chars().any(char::is_control)
-            })
-        } {
-            return Err("invalid_value");
-        }
+        let id = l.resolve(q)?;
         let mut req = source.request(None);
         req.as_object_mut().unwrap().remove("base");
         req["op"] = q["op"].clone();
@@ -308,9 +370,28 @@ impl Invitation {
         if stream.get_ref().conn.alpn_protocol() != Some(b"pilot-ai1") {
             return Ok(());
         }
-        let mut reader = Transport::Native(Box::new(stream));
-        let mut permit = None;
-        let mut upstream = None;
+        self.run(hub, Transport::Native(Box::new(stream)), peer, None)
+    }
+    fn run(
+        &self,
+        hub: &Hub,
+        mut reader: Transport,
+        peer: Arc<Peer>,
+        login: Option<PasswordLogin>,
+    ) -> io::Result<()> {
+        let password = login.is_some();
+        let (secret, mut upstream) = match login {
+            Some((key, source)) => (key, Some(source)),
+            None => (hub.secret, None),
+        };
+        let revoke = || {
+            if !password {
+                hub.stopped.store(true, Ordering::Release)
+            }
+        };
+
+        let mut _permit = None;
+
         let mut lease: Option<Lease> = None;
         let mut directory = Directory::default();
         // The baseline is sanitized, so hidden controls never trigger an event.
@@ -318,13 +399,17 @@ impl Invitation {
         let stopped = || self.expired() || hub.stopped.load(Ordering::Acquire);
         while !stopped() {
             let q: Value = serde_json::from_slice(&reader.read()?)?;
-            if !q["token"].as_str().is_some_and(|s| {
-                s.len() == 64 && Sha256::digest(s.as_bytes())[..] == hub.secret[..]
-            }) {
+            if stopped() {
+                return Ok(());
+            }
+            if !q["token"]
+                .as_str()
+                .is_some_and(|s| s.len() == 64 && Sha256::digest(s.as_bytes())[..] == secret[..])
+            {
                 return reader.reject("unauthorized");
             }
             if q["op"] == "handoff" && q.as_object().unwrap().len() == 2 {
-                hub.stopped.store(true, Ordering::Release);
+                revoke();
                 return reader.send(&json!({"ok":true,"revoked":true}));
             }
             let prior = lease.take();
@@ -368,11 +453,11 @@ impl Invitation {
                     continue;
                 }
             };
-            if permit.is_none() {
+            if upstream.is_none() {
                 let Ok(guard) = hub.viewer.try_lock() else {
                     return reader.reject("busy");
                 };
-                permit = Some(guard);
+                _permit = Some(guard);
                 peer.authenticated.store(true, Ordering::Release);
                 reader
                     .tls()
@@ -401,7 +486,7 @@ impl Invitation {
                             | "read_only" | "action_failed"),
                         ) => e,
                         _ => {
-                            hub.stopped.store(true, Ordering::Release);
+                            revoke();
                             return reader.reject("window_unavailable");
                         }
                     };
@@ -418,7 +503,7 @@ impl Invitation {
                     reader.send(&json!({"ok":true,"xid":id,"observe_required":true}))?;
                 } else if q["op"] == "live" || wait {
                     let Ok((mut out, next)) = self.observation(&raw) else {
-                        hub.stopped.store(true, Ordering::Release);
+                        revoke();
                         return reader.reject("window_changed");
                     };
                     if let Some(id) = directory.selected {
@@ -460,9 +545,294 @@ impl Invitation {
     }
 }
 
+impl Lease {
+    fn resolve(&self, q: &Value) -> Result<&str, &'static str> {
+        let fields = q.as_object().ok_or("bad_request")?;
+        if fields
+            .keys()
+            .any(|k| !matches!(k.as_str(), "op" | "token" | "id" | "frame" | "value"))
+        {
+            return Err("bad_request");
+        }
+        let (id, ops) = q["id"]
+            .as_str()
+            .and_then(|a| self.actions.get(a))
+            .ok_or("invalid_control")?;
+        if !ops.iter().any(|op| q["op"] == *op) {
+            return Err("invalid_action");
+        }
+        if if q["op"] == "invoke" {
+            !q["value"].is_null()
+        } else {
+            !q["value"].as_str().is_some_and(|s| {
+                !s.is_empty() && s.chars().count() <= 256 && !s.chars().any(char::is_control)
+            })
+        } {
+            return Err("invalid_value");
+        }
+        Ok(id)
+    }
+
+    // A desktop grant already pins the one-use base sequence. Keep real
+    // control IDs and the underlying window frame on the host.
+    pub(super) fn desktop_event(&self, event: &Value) -> Result<Value, &'static str> {
+        if event.as_object().is_none_or(|o| {
+            o.keys()
+                .any(|k| !matches!(k.as_str(), "kind" | "id" | "action" | "value"))
+        }) {
+            return Err("invalid_input");
+        }
+        let mut q = json!({"op":event["action"],"id":event["id"],"value":event["value"]});
+        let id = self.resolve(&q)?;
+        q["id"] = json!(id);
+        q["frame"] = json!(self.internal);
+        q["kind"] = json!("control");
+        Ok(q)
+    }
+}
+
+pub(super) fn foreground(raw: &Value) -> Option<(Value, Lease)> {
+    if raw["controls_only"] != true || raw["ok"] != true {
+        return None;
+    }
+    let list = Directory::default()
+        .list(&json!({"scope":"desktop","windows":[raw["window"]]}), true)
+        .ok()?;
+    if list["windows"].as_array()?.len() != 1 {
+        return None;
+    }
+    let (mut view, lease) = Invitation::new(true).observation(raw).ok()?;
+    if !lease.actions.values().any(|(_, a)| !a.is_empty()) {
+        return None;
+    }
+    Some((view["controls"].take(), lease))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_aliases_and_actions_are_tied_to_the_frame() {
+        let mut r = json!({"ok":true,"controls_only":true,"frame":"private-token",
+           "window":{"pid":44,"xid":83,"title":"Private window","rect":[12,31,200,100]},
+           "controls":[{"id":"private-id","role":"push-button","name":"Apply","enabled":true,"rect":[20,43,60,32],"actions":["invoke"]},
+                       {"id":"secret","role":"secure","enabled":true,"rect":[10,10,60,32],"actions":["set_text"]}]});
+        let (rows, lease) = foreground(&r).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["rect"], json!([8, 12, 60, 32]));
+        assert!(!rows.to_string().contains("private"));
+        let token = "a".repeat(64);
+        let secret = Sha256::digest(token.as_bytes()).into();
+        let mut g = Grant::advertised(
+            &json!({"desktop":true,"control":true,"video":{"seq":5,"size":[800,600]}}),
+        )
+        .unwrap();
+        let request = |e: Value, seq: u64, grant: &Grant| {
+            authorize(
+                json!({"token":token,"op":"live","guidedControls":true,"base":seq,"input":[e]})
+                    .to_string()
+                    .as_bytes(),
+                &secret,
+                Some(grant),
+            )
+        };
+        let e = json!({"kind":"control","action":"invoke","id":"c0"});
+        assert!(request(e.clone(), 5, &g).is_err());
+        g.guided = Some(lease);
+        assert!(request(e.clone(), 4, &g).is_err());
+        let sent = request(e, 5, &g).unwrap().1.unwrap();
+        assert_eq!(sent[0]["id"], "private-id");
+        assert_eq!(sent[0]["frame"], "private-token");
+        for bad in [
+            json!({"kind":"control","action":"set_text","id":"c0","value":"a"}),
+            json!({"kind":"control","action":"invoke","id":"c1"}),
+            json!({"kind":"control","action":"invoke","id":"c0","frame":"injected"}),
+        ] {
+            assert!(request(bad, 5, &g).is_err());
+        }
+        r["window"]["title"] = json!("Password manager");
+        assert!(foreground(&r).is_none());
+        r["window"]["title"] = json!("Form");
+        r["controls"][0]["enabled"] = json!(false);
+        assert!(foreground(&r).is_none());
+    }
+
+    #[test]
+    fn native_desktop_password_session_checks_grants_and_pixels() {
+        use pilot_web::agent::{Agent, desktop::Desktop};
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint = format!(
+            "pilot://{}#{}",
+            listener.local_addr().unwrap(),
+            "a".repeat(64)
+        );
+        let direct = Direct::bind_with(
+            Source::parse(&endpoint).unwrap(),
+            Ipv4Addr::LOCALHOST,
+            None,
+            Some(settings::Settings {
+                port: 0,
+                auto_port: false,
+                fixed: None,
+                startup: Value::Null,
+            }),
+        )
+        .unwrap();
+        let addr = format!("127.0.0.1:{}", direct.bound_port);
+        let pin = Agent::password_fingerprint(&addr).unwrap();
+        let login = json!({"address":addr,"fingerprint":pin,"password":direct.access(0).unwrap()});
+        let open = |login: Value| Desktop::login(&mut format!("{login}\n").as_bytes(), true);
+        let mut invalid = login.clone();
+        invalid["window_title"] = json!("Editor");
+        assert!(open(invalid).is_err());
+        let mut wrong = login.clone();
+        wrong["fingerprint"] = json!("0".repeat(64));
+        assert!(open(wrong).is_err());
+        let mut client = open(login).unwrap();
+        let host = thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut source = BufReader::new(s);
+            let mut enc = crate::Encoder::default();
+            let mut rgb = [0; 12];
+            let mut writes = 0;
+            while let Ok(bytes) = line(&mut source, 4096) {
+                let req: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(req["op"], "live");
+                if let Some(input) = req.get("input") {
+                    assert_eq!(
+                        input,
+                        &json!([{"kind":"click","x":1,"y":0,"button":"right","count":1}])
+                    );
+                    writes += 1;
+                    rgb[3] = 9;
+                }
+                let video = enc
+                    .encode(&rgb, 2, 2, req["base"].as_u64(), &[], &mut |_, _| None)
+                    .unwrap();
+                let mut reply = json!({"ok":true,"desktop":true,"controls":[],"control":writes==0,"video":video});
+                if req.get("input").is_some() {
+                    reply["inputOk"] = json!(true)
+                }
+                writeln!(source.get_mut(), "{reply}").unwrap();
+            }
+            assert_eq!(writes, 1);
+        });
+        let shot = client.command(json!({"op":"screenshot"}));
+        assert_eq!(shot["writable"], true, "{shot}");
+        assert!(shot["png_base64"].as_str().unwrap().starts_with("iVBOR"));
+        let click = json!({"op":"right_click","x":1,"y":0,"frame":shot["frame"]});
+        let ack = client.command(click.clone());
+        assert_eq!(ack["dispatched"], true, "{ack}");
+        assert_eq!(client.command(click)["error"], "expired_frame");
+        let wait = client.command(json!({"op":"wait_change","region":[1,0,1,1]}));
+        assert_eq!(wait["changed_rect"], json!([1, 0, 1, 1]), "{wait}");
+        let read = client.command(json!({"op":"observe"}));
+        assert_eq!(read["writable"], false);
+        assert_eq!(
+            client.command(json!({"op":"key","key":"enter","frame":read["frame"]}))["error"],
+            "read_only"
+        );
+        assert_eq!(
+            client.command(json!({"op":"handoff"}))["disconnected"],
+            true
+        );
+        assert!(direct.active());
+        host.join().unwrap();
+    }
+
+    #[test]
+    fn password_ai_tls_uses_host_grant_and_leaves_desktop_running() {
+        use pilot_web::agent::Agent;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint = format!(
+            "pilot://{}#{}",
+            listener.local_addr().unwrap(),
+            "a".repeat(64)
+        );
+        let host = thread::spawn(move || {
+            for writable in [true, false] {
+                let (sock, _) = listener.accept().unwrap();
+                sock.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+                let mut upstream = BufReader::new(sock);
+                let window = json!({"xid":982,"title":"Office","pid":88,"rect":[20,30,200,100]});
+                let mut ops = vec![];
+                while let Ok(bytes) = line(&mut upstream, 4096) {
+                    let req: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(req["token"], "a".repeat(64));
+                    let op = req["op"].as_str().unwrap();
+                    ops.push(op.to_string());
+                    let reply = match op {
+                        "password_ai" => json!({"ok":true,"scope":"desktop","writable":writable}),
+                        "list_windows" => json!({"ok":true,"scope":"desktop","windows":[window]}),
+                        "select_window" => {
+                            assert_eq!(req["xid"], 982);
+                            json!({"ok":true,"window":window})
+                        }
+                        "live" => {
+                            json!({"ok":true,"controls_only":true,"window":window,"frame":"private","controls":[
+                            {"id":"private","name":"Save","enabled":true,"role":"button","actions":["invoke"],"rect":[22,33,28,20]}]})
+                        }
+                        "invoke" => {
+                            assert!(writable);
+                            assert_eq!(req["id"], "private");
+                            json!({"ok":true})
+                        }
+                        _ => panic!("unexpected op"),
+                    };
+                    writeln!(upstream.get_mut(), "{reply}").unwrap();
+                }
+                assert_eq!(ops.len(), if writable { 5 } else { 4 });
+            }
+        });
+        let fixed = "test fixed secret";
+        let direct = Direct::bind_with(
+            Source::parse(&endpoint).unwrap(),
+            Ipv4Addr::LOCALHOST,
+            None,
+            Some(settings::Settings {
+                port: 0,
+                auto_port: false,
+                fixed: Some(settings::Verifier::new(fixed).unwrap()),
+                startup: Value::Null,
+            }),
+        )
+        .unwrap();
+        let addr = format!("127.0.0.1:{}", direct.bound_port);
+        let pin = Agent::password_fingerprint(&addr).unwrap();
+        assert_eq!(pin, format!("{:x}", Sha256::digest(direct.cert.as_ref())));
+        let open = |password: &str, fingerprint: &str| {
+            let line = format!(
+                "{}\n",
+                json!({"address":addr,"fingerprint":fingerprint,"password":password,"window_title":"Office"})
+            );
+            Agent::from_source("--password-stdin".as_ref(), &mut line.as_bytes())
+        };
+        let otp = direct.access(0).unwrap();
+        assert!(open(&otp, &"0".repeat(64)).is_err());
+        assert!(open("wrong", &pin).is_err());
+        for (password, writable) in [(&*otp, true), (fixed, false)] {
+            let mut agent = open(password, &pin).unwrap();
+            assert_eq!(open(fixed, &pin).err().unwrap().to_string(), "busy");
+            let obs = agent.observe_controls().unwrap();
+            assert_eq!(obs["ok"], true);
+            assert!(!obs.to_string().contains("private"));
+            let frame = obs["frame"].as_str().unwrap();
+            let result = agent.act(frame, "c0", "invoke", None).unwrap();
+            assert_eq!(result["ok"], writable);
+            assert_eq!(
+                agent.act(frame, "c0", "invoke", None).unwrap()["error"],
+                "expired_frame"
+            );
+            assert_eq!(agent.handoff().unwrap()["revoked"], true);
+            assert!(direct.active());
+            if writable {
+                assert_eq!(open(&otp, &pin).err().unwrap().to_string(), "unauthorized");
+            }
+        }
+        host.join().unwrap();
+    }
 
     #[test]
     fn controls_only_redacts_and_binds_the_original_action() {

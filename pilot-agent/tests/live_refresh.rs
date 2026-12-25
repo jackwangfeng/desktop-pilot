@@ -174,3 +174,59 @@ fn only_pre_action_pixel_rejection_can_replan() {
         }
     }
 }
+
+// The second capture replaces an obsolete proposal. Reuse that capture for
+// planning, but still require the live provider's pre-dispatch check.
+struct Carry {
+    host: Settles,
+    expired: bool,
+    promoted: usize,
+}
+impl Executor for Carry {
+    fn capabilities(&self) -> Capabilities {
+        self.host.capabilities()
+    }
+    fn observe(&mut self, turn: u32) -> Result<Observation> {
+        if self.host.reads == 1 {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        self.host.observe(turn)
+    }
+    fn carry_poll(&mut self, turn: u32) -> bool {
+        assert_eq!(turn, 1);
+        self.promoted += 1;
+        true
+    }
+    fn lease_started(&self) -> Option<std::time::Instant> {
+        self.expired
+            .then(|| std::time::Instant::now() - std::time::Duration::from_secs(16))
+    }
+    fn dispatch(&mut self, turn: u32, a: &Action) -> Result<()> {
+        assert_eq!(self.host.reads, 3);
+        self.host.dispatch(turn, a)
+    }
+    fn handoff(&mut self) {}
+}
+#[test]
+fn changed_poll_reuses_only_the_fresh_frame_and_preserves_expiry() {
+    let task: Task = serde_json::from_str(
+        r#"{"goal":"Apply","allow":{"invoke":["Apply"]},"expect":{"name":"Done"}}"#,
+    )
+    .unwrap();
+    for expired in [false, true] {
+        let mut host = Carry {
+            host: Default::default(),
+            expired,
+            promoted: 0,
+        };
+        let outcome = run(&task, &mut Fast, &mut host, &|| false);
+        assert_eq!(outcome.error, expired.then_some("expired_frame"));
+        assert_eq!(host.promoted, 1);
+        assert_eq!(host.host.writes, usize::from(!expired));
+        let steps = serde_json::to_value(outcome.steps).unwrap();
+        assert_eq!(steps[0]["carried_poll"], true);
+        assert!(steps[0]["poll_ms"].as_u64().unwrap() >= 8);
+        assert_eq!(steps[1]["observe_ms"], 0);
+        assert_eq!(steps[1]["polls"], 1);
+    }
+}

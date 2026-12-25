@@ -1,0 +1,37 @@
+run,id,variant,group,goal,correct,receipts,app_ms,return_ms,skill_mode,requests,turns
+DP optimized,d04,cold,c,请把City填成Lima，Team填为Cyan，然后点击Apply。,True,1,797,1518,learn,0,
+DP optimized,d05,cold,d,请把City填成Oslo，Team填为Pine，然后点击Apply。,True,1,698,1489,learn,0,
+DP optimized,d06,cold,e,请把City填成Bern，Team填为Gold，然后点击Apply。,True,1,741,841,learn,0,
+DP optimized,d07,cold,f,请把City填成Paris，Team填为Fern，然后点击Apply。,True,1,660,733,learn,0,
+DP optimized,d08,same,c,请把City填成Lima，Team填为Cyan，然后点击Apply。,True,1,694,770,replay,0,
+DP optimized,d09,same,d,请把City填成Oslo，Team填为Pine，然后点击Apply。,True,1,686,745,replay,0,
+DP optimized,d10,changed,e,请把City填成Kyoto，Team填为Amber，然后点击Apply。,True,1,704,780,replay,0,
+DP optimized,d11,changed,f,请把City填成Tokyo，Team填为Pearl，然后点击Apply。,True,1,690,770,replay,0,
+DP optimized,d12,cold,g,请把City填成Brno，Team填为Teal，然后点击Apply。,True,1,763,840,learn,0,
+DP optimized,d13,cold,h,请把City填成Riga，Team填为Snow，然后点击Apply。,True,1,688,772,learn,0,
+DP optimized,d14,cold,i,请把City填成York，Team填为Lake，然后点击Apply。,True,1,1143,1234,learn,0,
+DP optimized,d15,cold,k,请把City填成Nice，Team填为Plum，然后点击Apply。,True,1,647,732,learn,0,
+DP prior,d04,cold,c,请把City填成Lima，Team填为Cyan，然后点击Apply。,True,1,1687,1849,learn,1,
+DP prior,d05,cold,d,请把City填成Oslo，Team填为Pine，然后点击Apply。,True,1,1561,1732,learn,1,
+DP prior,d06,cold,e,请把City填成Bern，Team填为Gold，然后点击Apply。,True,1,1516,1661,learn,1,
+DP prior,d07,cold,f,请把City填成Paris，Team填为Fern，然后点击Apply。,True,1,1666,1828,learn,1,
+DP prior,d08,same,c,请把City填成Lima，Team填为Cyan，然后点击Apply。,True,1,1647,1803,replay,0,
+DP prior,d09,same,d,请把City填成Oslo，Team填为Pine，然后点击Apply。,True,1,1159,1292,replay,0,
+DP prior,d10,changed,e,请把City填成Kyoto，Team填为Amber，然后点击Apply。,True,1,1214,1363,replay,0,
+DP prior,d11,changed,f,请把City填成Tokyo，Team填为Pearl，然后点击Apply。,True,1,1263,1409,replay,0,
+DP prior,d12,cold,g,请把City填成Brno，Team填为Teal，然后点击Apply。,True,1,1594,1804,learn,1,
+DP prior,d13,cold,h,请把City填成Riga，Team填为Snow，然后点击Apply。,True,1,1439,1579,learn,1,
+DP prior,d14,cold,i,请把City填成York，Team填为Lake，然后点击Apply。,True,1,1574,1745,learn,1,
+DP prior,d15,cold,k,请把City填成Nice，Team填为Plum，然后点击Apply。,True,1,1570,1734,learn,1,
+Freefall prior 37d747d,f04,cold,c,请把City填成Lima，Team填为Cyan，然后点击Apply。,True,1,6861,7338,,,1
+Freefall prior 37d747d,f05,cold,d,请把City填成Oslo，Team填为Pine，然后点击Apply。,True,1,2893,3358,,,2
+Freefall prior 37d747d,f06,cold,e,请把City填成Bern，Team填为Gold，然后点击Apply。,True,1,1203,1975,,,1
+Freefall prior 37d747d,f07,cold,f,请把City填成Paris，Team填为Fern，然后点击Apply。,True,1,1135,1932,,,1
+Freefall prior 37d747d,f08,same,c,请把City填成Lima，Team填为Cyan，然后点击Apply。,True,1,1207,2001,,,1
+Freefall prior 37d747d,f09,same,d,请把City填成Oslo，Team填为Pine，然后点击Apply。,True,1,1214,1907,,,1
+Freefall prior 37d747d,f10,changed,e,请把City填成Kyoto，Team填为Amber，然后点击Apply。,True,1,1231,2033,,,1
+Freefall prior 37d747d,f11,changed,f,请把City填成Tokyo，Team填为Pearl，然后点击Apply。,True,1,1223,2022,,,1
+Freefall prior 37d747d,f12,cold,g,请把City填成Brno，Team填为Teal，然后点击Apply。,True,1,1286,2079,,,1
+Freefall prior 37d747d,f13,cold,h,请把City填成Riga，Team填为Snow，然后点击Apply。,True,1,1251,1935,,,1
+Freefall prior 37d747d,f14,cold,i,请把City填成York，Team填为Lake，然后点击Apply。,True,1,2771,3293,,,2
+Freefall prior 37d747d,f15,cold,k,请把City填成Nice，Team填为Plum，然后点击Apply。,True,1,1149,1954,,,1

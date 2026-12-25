@@ -14,12 +14,32 @@ const REVIEW: &str = "Reconsider the stalled task using the completed actions. R
 #[derive(Default, Serialize)]
 pub struct Stats {
     pub requests: usize,
+    pub fast_requests: usize,
     pub reviews: usize,
     pub streamed_fields: usize,
     pub discarded: usize,
     pub cycles: usize,
     pub prompt_tokens: Option<u64>,
     pub cached_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewModel {
+    port: u16,
+    model: String,
+}
+
+/// Only deserialize a trusted endpoint. No planner state comes from the profile.
+pub(super) fn with_review<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Box<Planner>, D::Error> {
+    let ReviewModel { port, model } = ReviewModel::deserialize(input)?;
+    let mut planner = Box::<Planner>::default();
+    planner
+        .set_review_model(port, model)
+        .map_err(serde::de::Error::custom)?;
+    Ok(planner)
 }
 
 #[derive(Default)]
@@ -29,6 +49,7 @@ pub struct Planner {
     pending: Option<(blake3::Hash, Stream)>,
     waits: VecDeque<blake3::Hash>,
     review: Option<&'static str>,
+    review_model: Option<ReviewModel>,
 }
 
 fn cycle(waits: &VecDeque<blake3::Hash>) -> bool {
@@ -104,6 +125,18 @@ fn request(
 }
 
 impl Planner {
+    /// Set an optional loopback reviewer before starting inference. A failed
+    /// request terminates the decision, never resubmits it to another model.
+    pub fn set_review_model(&mut self, port: u16, model: String) -> Result<()> {
+        if port == 0 || model.trim().is_empty() || model.chars().any(char::is_control) {
+            return Err("invalid_provider");
+        }
+        if self.stats.requests != 0 {
+            return Err("planner_already_started");
+        }
+        self.review_model = Some(ReviewModel { port, model });
+        Ok(())
+    }
     pub(super) fn changed(&mut self) {
         self.waits.clear();
         self.review = None;
@@ -157,6 +190,10 @@ impl Planner {
                     if self.stats.requests >= 16 {
                         return Err("request_limit");
                     }
+                    let (port, model) = match &self.review_model {
+                        Some(reviewer) if reviewing => (reviewer.port, reviewer.model.as_str()),
+                        _ => endpoint,
+                    };
                     let body = request(
                         model,
                         goal,
@@ -171,6 +208,8 @@ impl Planner {
                     if reviewing {
                         self.stats.reviews += 1;
                         self.waits.clear();
+                    } else {
+                        self.stats.fast_requests += 1;
                     }
                     stream
                 };
@@ -241,6 +280,34 @@ impl Planner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_review_configuration_is_deserializable() {
+        let mut config = json!({"provider":"adaptive","port":1234,"model":"small"});
+        let default: Provider = serde_json::from_value(config.clone()).unwrap();
+        assert_eq!(default.route_stats(), Some((0, 0)));
+        for invalid in [
+            json!(null),
+            json!({"port":0,"model":"large"}),
+            json!({"port":1234,"model":"  "}),
+            json!({"port":1234,"model":"large","stats":{}}),
+            json!({"port":1234,"model":"large","host":"other"}),
+        ] {
+            config["review"] = invalid;
+            assert!(serde_json::from_value::<Provider>(config.clone()).is_err());
+        }
+        config["review"] = json!({"port":4321,"model":"large"});
+        let Provider::Adaptive { mut planner, .. } = serde_json::from_value(config).unwrap() else {
+            panic!("wrong provider");
+        };
+        let review = planner.review_model.as_ref().unwrap();
+        assert_eq!((review.port, review.model.as_str()), (4321, "large"));
+        planner.stats.requests = 1;
+        assert_eq!(
+            planner.set_review_model(9876, "new".into()),
+            Err("planner_already_started")
+        );
+    }
+
     #[test]
     fn detect_short_wait_cycles_but_not_progress() {
         for (input, repeated) in [

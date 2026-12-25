@@ -127,6 +127,10 @@ pub struct Decision {
     pub action: Action,
 }
 pub trait ModelProvider {
+    /// Fast path and review requests actually issued for this task.
+    fn route_stats(&self) -> Option<(usize, usize)> {
+        None
+    }
     /// Number of model requests and streamed field proposals, when available.
     fn form_stats(&self) -> Option<(usize, usize)> {
         None
@@ -208,6 +212,15 @@ pub trait ModelProvider {
 }
 
 pub trait Executor {
+    /// Sampling start, including transport time. A reused frame never gets a new clock.
+    fn lease_started(&self) -> Option<Instant> {
+        None
+    }
+    /// Move only the latest unconsumed poll lease to the next planning turn.
+    /// Hosts still validate the original frame and its original expiry.
+    fn carry_poll(&mut self, _turn: u32) -> bool {
+        false
+    }
     /// Recovery requires a pinned local window and an explicit read-only comparison.
     fn recovery_window(&self) -> Result<blake3::Hash> {
         Err("recovery_unsupported")
@@ -410,6 +423,8 @@ pub struct Step {
     model_ms: u128,
     poll_ms: u128,
     polls: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    carried_poll: bool,
     dispatch_ms: u128,
     action: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -476,6 +491,7 @@ fn run_from(
         }
         for turn in 1..=64 {
             check()?;
+            let carried = initial.is_some();
             let observed = initial.as_ref().map_or_else(Instant::now, |p| p.0);
             steps.push(Step {
                 turn,
@@ -493,7 +509,10 @@ fn run_from(
             } else {
                 executor.observe_checked(turn, false, &check)
             };
-            step.observe_ms = observed.elapsed().as_millis();
+            // A carried frame already contributed to the previous poll_ms.
+            if turn == 1 || !carried {
+                step.observe_ms = observed.elapsed().as_millis();
+            }
             // A receipt can appear between a host's before/after samples.
             // Retry reads only, preserving any pending write and its deadline.
             if matches!(obs, Err("unstable_window")) && unstable < 3 {
@@ -660,7 +679,9 @@ fn run_from(
             sanitize(&mut obs);
             let t = Instant::now();
             let mut last = t;
+            let mut sampled = observed;
             let mut poll_failure = None;
+            let mut changed_frame = None;
             let mut elapsed = Duration::ZERO;
             let live = model.live_vision();
             let force = std::cell::Cell::new(false);
@@ -675,6 +696,7 @@ fn run_from(
                     return Ok(());
                 }
                 let before = Instant::now();
+                sampled = before;
                 let binding = executor.binding();
                 let res = (|| {
                     let mut fresh = executor.observe_checked(turn, false, &check);
@@ -695,6 +717,10 @@ fn run_from(
                     if fresh.turn != turn {
                         return Err("stale_observation");
                     }
+                    // Preserve raw actions for next turn's validation. Keep the
+                    // (possibly large) image in place, without copying pixels.
+                    let raw =
+                        (live || compact).then(|| (fresh.controls.clone(), fresh.regions.clone()));
                     sanitize(&mut fresh);
                     if (fresh.width, fresh.height) != (obs.width, obs.height)
                         || fresh.controls != obs.controls
@@ -702,6 +728,11 @@ fn run_from(
                         || fresh.png != obs.png
                         || binding != executor.binding()
                     {
+                        if let Some((controls, regions)) = raw {
+                            fresh.controls = controls;
+                            fresh.regions = regions;
+                            changed_frame = Some((before, fresh));
+                        }
                         return Err("observation_changed");
                     }
                     Ok(())
@@ -733,6 +764,14 @@ fn run_from(
                 if changes >= if live { 6 } else { 3 } {
                     return Err("screen_unstable");
                 }
+                if let Some((at, mut frame)) = changed_frame
+                    && at.elapsed() < Duration::from_secs(15)
+                    && executor.carry_poll(turn)
+                {
+                    frame.turn = turn + 1;
+                    initial = Some((at, frame));
+                    step.carried_poll = true;
+                }
                 continue;
             }
             changes = 0;
@@ -740,11 +779,7 @@ fn run_from(
                 turn: source,
                 action,
             } = decision?;
-            let lease_age = if step.polls > 0 {
-                last.elapsed()
-            } else {
-                observed.elapsed()
-            };
+            let lease_age = executor.lease_started().unwrap_or(sampled).elapsed();
             if source != turn
                 || lease_age >= Duration::from_secs(15)
                 || t.elapsed() >= Duration::from_secs(30)

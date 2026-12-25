@@ -8,6 +8,9 @@ mod desktop;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "pilot-cli/local.rs"]
 mod local;
+#[cfg(any(target_os = "macos", test))]
+#[path = "pilot-cli/native_pool.rs"]
+mod native_pool;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "pilot-cli/targets.rs"]
 mod targets;
@@ -26,18 +29,89 @@ use {
 fn main() -> std::io::Result<()> {
     use std::{env, fs::OpenOptions};
     let mut args = env::args().skip(1).collect::<Vec<_>>().into_iter();
+    let via = if args.as_slice().first().is_some_and(|a| a == "--via") {
+        args.next();
+        Some(
+            args.next()
+                .ok_or_else(|| io::Error::other("expected SSH alias"))?,
+        )
+    } else {
+        None
+    };
     let socket = args.next().unwrap_or_default();
-    if socket.is_empty() || socket == "--help" {
+    if socket == "--fingerprint" && args.len() == 1 {
         println!(
-            "pilot-cli --local list_displays\npilot-cli --local desktop [--display KEY] [--write] session (observe, move, click, drag, scroll, handoff)\npilot-cli --local list_windows\npilot-cli --app list_windows (macOS)\npilot-cli --app|--local web XID [--write] session|script (macOS Chrome: observe, set_text, insert_text, replace_text, replace_input, invoke, handoff)\npilot-cli --local XID [--write] session\npilot-cli --local XID observe [new.png]\npilot-cli SOCKET|--invite-stdin [observe [new.png] | list_windows | session]\npilot-cli --invites-stdin session (invitation array first, then explicit target per command)\nSession reads one JSON object per line. Use list_windows, select_window with xid (capture only), or focus_window (raise selected). Use wait_for with name, optional role, stable_ms and timeout_ms for one enabled control. Use wait_event with frame and timeout_ms (1-4000) for host-side control changes, handoff to revoke the AI invitation. Use wait_change for pixel changes since the last observation. Use locate with base and template to find a unique image crop. Use release to forget the current frame. Use observe before invoke or set_text with frame, id and optional value. Use act_and_wait with action, frame, id and expect (name, optional role, stable_ms, timeout_ms) for single dispatch and outcome verification. Type quit to exit."
+            "{}",
+            Agent::fingerprint_via(&args.next().unwrap(), via.as_deref())?
         );
         return Ok(());
+    }
+    if socket.is_empty() || socket == "--help" {
+        println!(
+            "pilot-cli --fingerprint IP[:PORT]|ID\npilot-cli --via SSH_ALIAS --fingerprint IP[:PORT] (Unix)\npilot-cli --via SSH_ALIAS --password-stdin --desktop [--write] session (Unix)\nDesktop guide: target-v1. Prefer controls when mode=controls. Use invoke with id or set_text with id,value. Otherwise inspect the PNG. look returns a view and PNG. act takes view, action and its fields, checks the screen and returns the next PNG.\nDesktop keepalive: every 5s after observe, 15min idle expiry, reconnect on observation only\npilot-cli --password-stdin --desktop [--write] session (look, act, invoke, set_text, open_app, focus_window, wait_window, win_r, type_and_enter, observe, screenshot, move, click, double_click, right_click, drag, scroll, type_text, paste_text, key, hotkey, physical, switch_ime, toggle_ime, wait_change, release, handoff)\npilot-cli --local list_displays\npilot-cli --local desktop [--display KEY] [--write] session (observe, move, click, drag, scroll, handoff)\npilot-cli --local list_windows\npilot-cli --app list_windows (macOS)\npilot-cli --app|--local native-pool [--write] session (macOS)\npilot-cli --app|--local web XID [--write] session|script (macOS Chrome: observe, set_text, insert_text, replace_text, replace_input, invoke, handoff)\npilot-cli --local XID [--write] session\npilot-cli --local XID observe [new.png]\npilot-cli SOCKET|--invite-stdin|--password-stdin [observe [new.png] | list_windows | session]\npilot-cli --invites-stdin session (invitation array first, then explicit target per command)\nSession reads one JSON object per line. Use list_windows, select_window with xid (capture only), or focus_window (raise selected). Use wait_for with name, optional role, stable_ms and timeout_ms for one enabled control. Use wait_event with frame and timeout_ms (1-4000) for host-side control changes, handoff to revoke the AI invitation. Use wait_change for pixel changes since the last observation. Use locate with base and template to find a unique image crop. Use release to forget the current frame. Use inspect_window with an exact unique title for a controls-only frame. Use observe before invoke or set_text with frame, id and optional value. Use act_and_wait with action, frame, id and expect (name, optional role, stable_ms, timeout_ms) for single dispatch and outcome verification. Type quit to exit."
+        );
+        #[cfg(target_os = "linux")]
+        println!(
+            "pilot-cli [--via SSH_ALIAS] --desktop-task PROFILE --login-file LOGIN --write (desktop_run_task)"
+        );
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if socket == "--desktop-task" {
+        use std::io::Read;
+        let [profile, flag, login, write] = args.as_slice() else {
+            return Err(io::Error::other(
+                "expected PROFILE --login-file LOGIN --write",
+            ));
+        };
+        if flag != "--login-file" || write != "--write" {
+            return Err(io::Error::other("expected --login-file LOGIN --write"));
+        }
+        let mut task = pilot_web::agent::desktop::task::Task::open(
+            profile.as_ref(),
+            login.as_ref(),
+            via.as_deref(),
+        )?;
+        let mut body = vec![];
+        io::stdin().lock().take(65537).read_to_end(&mut body)?;
+        if body.len() > 65536 {
+            return Err(io::Error::other("task too large"));
+        }
+        let goal = serde_json::from_slice(&body).map_err(|_| io::Error::other("invalid task"))?;
+        let result = task.run(&goal);
+        println!("{result}");
+        if result["ok"] != true {
+            std::process::exit(1)
+        }
+        return Ok(());
+    }
+    if via.is_some()
+        && !(socket == "--password-stdin"
+            && args.as_slice().first().is_some_and(|a| a == "--desktop"))
+    {
+        return Err(io::Error::other(
+            "--via requires a desktop session or fingerprint probe",
+        ));
     }
     #[cfg(target_os = "macos")]
     if socket == "--app" {
         return app_mac::run(args.as_slice());
     }
     let mut input = io::stdin().lock();
+    if args.as_slice().iter().any(|arg| arg == "--desktop") {
+        let usage = || io::Error::other("expected --password-stdin --desktop [--write] session");
+        if socket != "--password-stdin" {
+            return Err(usage());
+        }
+        let write = match args.as_slice() {
+            [mode, op] if mode == "--desktop" && op == "session" => false,
+            [mode, flag, op] if mode == "--desktop" && flag == "--write" && op == "session" => true,
+            _ => return Err(usage()),
+        };
+        let mut client =
+            pilot_web::agent::desktop::Desktop::login_via(&mut input, write, via.as_deref())?;
+        return session(input, |req| Ok(client.command(req)));
+    }
     if socket == "--local"
         && matches!(
             args.as_slice().first().map(String::as_str),
@@ -54,7 +128,7 @@ fn main() -> std::io::Result<()> {
     if socket == "--local"
         && matches!(
             args.as_slice().first().map(String::as_str),
-            Some("auto" | "web-only")
+            Some("auto" | "web-only" | "native-pool")
         )
     {
         return local::routed(args.as_slice(), input);
@@ -119,6 +193,12 @@ fn command(client: &mut Agent, req: Value) -> io::Result<Value> {
     Ok(match req["op"].as_str() {
         Some("list_windows") if req.as_object().is_some_and(|obj| obj.len() == 1) => {
             client.list_windows()?
+        }
+        Some("inspect_window") => {
+            let title = req["title"]
+                .as_str()
+                .filter(|_| req.as_object().is_some_and(|obj| obj.len() == 2));
+            client.inspect_window(title.unwrap_or_default())?
         }
         Some("focus_window") if req.as_object().is_some_and(|obj| obj.len() == 1) => {
             client.focus_window()?

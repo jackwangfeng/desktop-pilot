@@ -39,6 +39,27 @@ fn unique<T>(outputs: &[T], matches: impl Fn(&T) -> bool) -> Option<usize> {
     hits.next().is_none().then_some(i)
 }
 
+/// A desktop switch can briefly hide or resize the pinned display. Sharing is
+/// paused at once. It only ends if the same display stays missing.
+#[derive(Debug, Default)]
+pub struct Grace(std::cell::Cell<Option<std::time::Instant>>);
+
+impl Grace {
+    pub const LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+    /// Returns true once the display has been missing for the whole limit.
+    pub fn expired(&self, now: std::time::Instant) -> bool {
+        let since = self.0.get().unwrap_or(now);
+        self.0.set(Some(since));
+        now.saturating_duration_since(since) >= Self::LIMIT
+    }
+
+    /// Any other result means the display was not seen to be missing.
+    pub fn clear(&self) {
+        self.0.set(None);
+    }
+}
+
 /// A mode change always targets the currently granted display. Callers still
 /// check their own mode catalog, lease and native display generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +127,22 @@ pub(crate) fn display_modes(info: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_display_only_expires_after_an_uninterrupted_limit() {
+        let start = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+        let grace = Grace::default();
+        assert!(!grace.expired(start));
+        assert!(!grace.expired(start + Grace::LIMIT - ms(1)));
+        // The display came back, or the desktop itself became unavailable.
+        grace.clear();
+        let again = start + Grace::LIMIT;
+        assert!(!grace.expired(again));
+        assert!(!grace.expired(again + Grace::LIMIT - ms(1)));
+        assert!(grace.expired(again + Grace::LIMIT));
+        assert!(grace.expired(again + Grace::LIMIT + ms(1)));
+    }
     #[test]
     fn only_public_output_metadata_crosses_the_wire() {
         let mut info = json!({"current":[800,600],"original":[800,600],"modes":[[800,600]],"deviceId":42,"create":true});

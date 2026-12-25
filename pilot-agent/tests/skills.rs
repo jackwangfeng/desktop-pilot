@@ -685,6 +685,18 @@ fn automatic_transfer_never_guesses_or_falls_back() {
 
 #[test]
 fn automatic_transfer_tracks_field_meaning_across_reordered_controls() {
+    transfer_reordered("团队", None);
+}
+
+#[test]
+fn operator_glossary_maps_nonstandard_labels() {
+    transfer_reordered(
+        "业务小组",
+        Some(vec![vec!["业务小组".into(), "Team".into()]]),
+    );
+}
+
+fn transfer_reordered(team: &'static str, field_aliases: Option<Vec<Vec<String>>>) {
     let lib = Library::new();
     let mut t = task();
     t.goal = "Team=Blue, Country=France, Preview".into();
@@ -716,17 +728,15 @@ fn automatic_transfer_tracks_field_meaning_across_reordered_controls() {
     assert_eq!(r["skill_saved"], true);
     let mut web = Lab {
         scope: Some(Scope::Web([2; 32])),
-        fields: vec!["国家", "团队"],
+        fields: vec!["国家", team],
         ..Default::default()
     };
-    t.goal = "请把国家填为日本，团队设为红队，然后点击Preview。".into();
-    t.allow.set_text = vec!["国家".into(), "团队".into()];
-    let v = BTreeMap::from([
-        ("国家".into(), "日本".into()),
-        ("团队".into(), "红队".into()),
-    ]);
+    t.goal = format!("请把国家填为日本，{team}设为红队，然后点击Preview。");
+    t.allow.set_text = vec!["国家".into(), team.into()];
+    let v = BTreeMap::from([("国家".into(), "日本".into()), (team.into(), "红队".into())]);
     let opts = Options {
         auto_transfer: true,
+        field_aliases,
         anchor: Some(("heading".into(), "Room".into())),
         request_id: Some("two-fields".into()),
         ..Default::default()
@@ -737,7 +747,7 @@ fn automatic_transfer_tracks_field_meaning_across_reordered_controls() {
         web.writes,
         vec![
             Action::SetText {
-                name: "团队".into(),
+                name: team.into(),
                 value: "红队".into()
             },
             Action::SetText {

@@ -30,7 +30,7 @@ rayon = "1.12"
 memchr = "2"
 jpeg-encoder = { version = "0.6.1", features = ["simd"] }
 
-[target.'cfg(any(windows,target_os="macos"))'.dev-dependencies]
+[dev-dependencies]
 pilot-web = { path = "../web-live/wasm" }
 
 [target.'cfg(windows)'.dev-dependencies]

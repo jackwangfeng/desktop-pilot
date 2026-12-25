@@ -1,4 +1,4 @@
-//! Desktop app preferences. AI, file transfers and CLI invitations never read these.
+//! Desktop app preferences. Configured password AI sessions share the viewer password verifier.
 use super::*;
 use ring::pbkdf2;
 use std::{
@@ -105,7 +105,7 @@ fn port(v: &Value) -> Result<u16> {
         .ok_or("invalid_port")
 }
 impl Settings {
-    fn read(file: &Path) -> Result<Self> {
+    pub(super) fn read(file: &Path) -> Result<Self> {
         match fs::metadata(file) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self {

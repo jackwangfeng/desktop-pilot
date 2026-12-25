@@ -23,7 +23,7 @@ for lib in libstdc++.a libwinpthread.a; do
 done
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS:-} -Lnative=$support"
 cargo build --locked --release --target x86_64-pc-windows-gnu -p pilot-windows -p pilot-web --lib
-cargo build --locked --release --target x86_64-pc-windows-gnu -p pilot-web -p pilot-agent --bins
+cargo build --locked --release --target x86_64-pc-windows-gnu -p pilot-web -p pilot-agent -p pilot-windows --bins
 engine="$root/target/enginewin"
 rust="$root/target/x86_64-pc-windows-gnu/release"
 sdk=$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")
@@ -57,6 +57,8 @@ export WINEPREFIX="$root/target/pilot-build-wine" WINEDEBUG=-all
 )
 test -s "$tmp/bundle/data/app.so"
 cp "$icu" "$tmp/bundle/data/icudtl.dat"
+mkdir -p "$tmp/bundle/service"
+cp "$rust/pilot-service.exe" scripts/windows-service.ps1 scripts/service-manager.ps1 docs/windows-service.md "$tmp/bundle/service/"
 cp web-live/wasm/licenses/OpenH264.txt "$tmp/bundle/"
 cp "$rust"/{pilot_windows.dll,pilot_web.dll,pilot-cli.exe,pilot-mcp.exe,pilot-agent.exe,pilot-resident.exe} "$engine/flutter_windows.dll" "$tmp/bundle/"
 version=$(sed -n 's/^version: //p' viewer/pubspec.yaml)

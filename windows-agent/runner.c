@@ -18,7 +18,34 @@ static HWND child, frame;
 #include "transfer.h"
 #include "texture.h"
 typedef void (*CloseViewer)(void);
-static CloseViewer close_viewer;
+static CloseViewer close_viewer, stop_service;
+__declspec(dllexport) void pilot_on_service_stop(CloseViewer callback) {
+    stop_service = callback;
+}
+
+// Only a confirmed absence can authorize the embedded listener.
+static int service_state(const WCHAR *name) {
+    SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!manager) return -1;
+    SC_HANDLE service = OpenServiceW(manager, name, SERVICE_QUERY_STATUS);
+    DWORD error = GetLastError();
+    CloseServiceHandle(manager);
+    if (!service) return error == ERROR_SERVICE_DOES_NOT_EXIST ? 0 : -1;
+    SERVICE_STATUS status;
+    BOOL ok = QueryServiceStatus(service, &status);
+    CloseServiceHandle(service);
+    if (!ok) return -1;
+    if (status.dwCurrentState == SERVICE_STOPPED) return 1;
+    return status.dwCurrentState == SERVICE_RUNNING ? 2 : 3;
+}
+__declspec(dllexport) int pilot_service_state(void) {
+    int broker = service_state(L"DesktopPilotBroker");
+    if (broker != 0 && broker != 1) return broker;
+    int worker = service_state(L"DesktopPilotSystem");
+    if (worker < 0) return -1;
+    if (worker >= 2) return 3;
+    return broker || worker ? 1 : 0;
+}
 __declspec(dllexport) void pilot_on_close(CloseViewer callback) {
     close_viewer = callback;
 }
@@ -200,8 +227,8 @@ static void stop_share(void) {
 }
 
 #define PILOT_TRAY (WM_APP + 19)
-#define PILOT_SHOW 1
-#define PILOT_STOP 2
+#define PILOT_EXIT_RESULT (WM_APP + 27)
+static bool exiting;
 #define PILOT_EXIT 0x1F10
 static UINT taskbar_created;
 static NOTIFYICONDATAW tray;
@@ -214,7 +241,7 @@ static bool ensure_tray(HWND hwnd) {
     tray.uCallbackMessage = PILOT_TRAY;
     tray.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(101));
     if (!tray.hIcon) tray.hIcon = LoadIconW(NULL, IDI_APPLICATION);
-    lstrcpyW(tray.szTip, L"DesktopPilot · 双击打开，右键退出");
+    lstrcpyW(tray.szTip, L"DesktopPilot · 单击打开，右键退出");
     return Shell_NotifyIconW(NIM_MODIFY, &tray) || Shell_NotifyIconW(NIM_ADD, &tray);
 }
 
@@ -224,26 +251,37 @@ static void restore_frame(HWND hwnd) {
     if (child) SetFocus(child);
 }
 
+// Post back to the window thread. Never tear down Flutter from a Dart FFI call.
+__declspec(dllexport) void pilot_exit_result(int stopped) {
+    if (frame) PostMessageW(frame, PILOT_EXIT_RESULT, stopped, 0);
+}
+
+static void request_exit(HWND hwnd) {
+    if (exiting) return;
+    int state = pilot_service_state();
+    if (state == 0 || state == 1) {
+        DestroyWindow(hwnd);
+    } else if (stop_service) {
+        exiting = true;
+        stop_service();
+    } else {
+        restore_frame(hwnd);
+        MessageBoxW(hwnd, L"客户端尚未就绪，请稍后再试。", L"DesktopPilot", MB_OK);
+    }
+}
+
 static void tray_menu(HWND hwnd) {
     POINT where;
     GetCursorPos(&where);
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING, PILOT_SHOW, L"打开 DesktopPilot");
-    SetMenuDefaultItem(menu, PILOT_SHOW, FALSE);
-    HMODULE host = GetModuleHandleW(L"pilot_windows.dll");
-    int (*active)(void) = host ? (void *)GetProcAddress(host, "host_active") : NULL;
-    if (resident_requested || (active && active())) AppendMenuW(menu, MF_STRING, PILOT_STOP, L"停止共享");
-    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(menu, MF_STRING, PILOT_EXIT, L"退出 DesktopPilot");
+    AppendMenuW(menu, MF_STRING | (exiting ? MF_GRAYED : 0), PILOT_EXIT, L"退出");
     SetForegroundWindow(hwnd);
     UINT action = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
                                  where.x, where.y, 0, hwnd, NULL);
     DestroyMenu(menu);
     PostMessageW(hwnd, WM_NULL, 0, 0);
-    if (action == PILOT_SHOW) restore_frame(hwnd);
-    if (action == PILOT_STOP) { resident_requested = false; stop_share(); }
-    if (action == PILOT_EXIT) DestroyWindow(hwnd);
+    if (action == PILOT_EXIT) request_exit(hwnd);
 }
 
 static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
@@ -257,7 +295,7 @@ static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     if (msg == PILOT_TRAY) {
-        if (l == WM_LBUTTONDBLCLK) restore_frame(hwnd);
+        if (l == WM_LBUTTONUP) restore_frame(hwnd);
         if (l == WM_RBUTTONUP) tray_menu(hwnd);
         return 0;
     }
@@ -265,8 +303,20 @@ static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (!ensure_tray(hwnd) && !IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
         return 0;
     }
+    if (msg == PILOT_EXIT_RESULT) {
+        if (!exiting) return 0;
+        exiting = false;
+        int state = pilot_service_state();
+        if (w && (state == 0 || state == 1)) {
+            DestroyWindow(hwnd);
+        } else {
+            restore_frame(hwnd);
+            MessageBoxW(hwnd, L"未确认服务已停止，客户端已保留。请检查服务状态或管理员授权。", L"DesktopPilot", MB_OK | MB_ICONWARNING);
+        }
+        return 0;
+    }
     if (msg == WM_SYSCOMMAND && (w & 0xfff0) == PILOT_EXIT) {
-        DestroyWindow(hwnd);
+        request_exit(hwnd);
         return 0;
     }
     LRESULT result = 0;
@@ -330,6 +380,7 @@ static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         }
         return TRUE;
     case WM_DESTROY:
+        frame = NULL;
         Shell_NotifyIconW(NIM_DELETE, &tray);
         WTSUnRegisterSessionNotification(hwnd);
         stop_share();
@@ -340,6 +391,7 @@ static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             child = NULL;
             controller = NULL;
             close_viewer = NULL;
+            stop_service = NULL;
             FlutterDesktopViewControllerDestroy(active);
         }
         PostQuitMessage(0);

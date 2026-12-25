@@ -55,6 +55,8 @@ class RemoteInput {
 
   bool get dragging => _beat != null;
   bool get fast => full && instant;
+  // Clipboard writes use the authenticated frame stream, including the first paste.
+  bool get pastePending => _queue.firstOrNull?['kind'] == 'pasteText';
   bool get pending => _queue.isNotEmpty
       ? _queue.first['kind'] != 'readingPaste'
       : _hover != null && origin == null;

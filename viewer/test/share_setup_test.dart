@@ -11,12 +11,18 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(820, 1100));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       const address = '192.168.0.117';
-      Future<void> show(String ip, bool control) async {
+      Future<void> show(
+        String ip,
+        bool control, {
+        bool isolated = false,
+      }) async {
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
               body: ShareSetupDialog(
                 key: UniqueKey(),
+                invitationOnly: isolated,
+                startWithRelay: isolated,
                 monitors: const ['Main', 'Secondary'],
                 choices: const [],
                 ips: const {address},
@@ -25,6 +31,7 @@ void main() {
                 ip: address,
                 xid: 0,
                 preferences: () => {
+                  'fixed': isolated,
                   'startup': {'ip': ip, 'control': control, 'copyOut': true},
                 },
                 editSettings: () async {},
@@ -44,6 +51,20 @@ void main() {
             find.widgetWithText(CheckboxListTile, '自动发送新复制的文本到控制端'),
           )
           .value!;
+      await show(address, true, isolated: true);
+      expect(selected(), isFalse);
+      expect(find.textContaining('单独分配邀请端口'), findsOneWidget);
+      expect(find.text('开启 ID 共享并允许控制'), findsOneWidget);
+      final fixed = find.widgetWithText(CheckboxListTile, '允许普通共享永久密码登录');
+      expect(tester.widget<CheckboxListTile>(fixed).value, true);
+      await tester.tap(fixed);
+      await tester.pumpAndSettle();
+      expect(tester.widget<CheckboxListTile>(fixed).value, false);
+
+      await tester.tap(find.text('允许 ID 中继'));
+      await tester.pumpAndSettle();
+      expect(find.text('局域网共享并允许控制'), findsOneWidget);
+      expect(find.textContaining('· 修改'), findsNothing);
       await show(address, true);
       expect(selected(), isTrue);
       await tester.tap(find.text('自动发送新复制的文本到控制端'));
@@ -120,6 +141,14 @@ void main() {
       await click('自动发送新复制的文本到控制端');
       await click('允许读写文本剪贴板');
       await click('窗口');
+      await click('仅本机 / 手动转发');
+      await click('局域网直连 · 192.168.0.12');
+      await click('允许密码登录的 AI 操作此窗口');
+      expect(find.text('局域网共享并允许控制'), findsOneWidget);
+      await click('创建 AI 专用邀请');
+      expect(find.text('创建 AI 只读邀请'), findsOneWidget);
+      await click('创建 AI 专用邀请');
+      expect(find.text('局域网只读共享'), findsOneWidget);
       await click('桌面');
       expect(find.text('允许读写文本剪贴板'), findsNothing);
       await tester.binding.setSurfaceSize(const Size(320, 420));
@@ -134,6 +163,8 @@ void main() {
         write: false,
         clipboard: false,
         copyOut: false,
+        relay: false,
+        fixed: false,
         audio: false,
         ai: false,
       ));

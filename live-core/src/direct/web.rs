@@ -84,8 +84,20 @@ impl Transport {
         }
     }
     pub fn read(&mut self) -> io::Result<Vec<u8>> {
+        self.read_bounded(MAX_REQUEST)
+    }
+    pub fn read_clipboard(&mut self) -> io::Result<Vec<u8>> {
+        self.read_bounded(super::MAX_CLIP_REQUEST)
+    }
+    fn read_bounded(&mut self, limit: usize) -> io::Result<Vec<u8>> {
+        if let Self::Browser(ws) = self {
+            ws.set_config(|config| {
+                config.max_message_size = Some(limit);
+                config.max_frame_size = Some(limit);
+            });
+        }
         match self {
-            Self::Native(r) => line(r, MAX_REQUEST as u64 + 1),
+            Self::Native(r) => line(r, limit as u64 + 1),
             Self::Browser(ws) => loop {
                 match ws.read().map_err(io::Error::other)? {
                     Message::Text(s) => return Ok(s.as_bytes().to_vec()),

@@ -218,7 +218,7 @@ import IOKit.pwr_mgt
     allow.state = .off
     allow.title = aiMode ? "AI 可操作" : "允许控制"
     path.stringValue = aiMode ? "AI 可查看画面、控件名称、类型、位置和状态。勾选操作后可填表和点击。" :
-      "勾选允许控制后，持有邀请的人可点击、输入并执行应用内操作。仅限可信设备。"
+      "密码登录的 AI 可读取窗口和控件。允许控制后可填表和点击。请仅分享给可信设备。"
   }
 
   @objc func directChanged() {
@@ -232,9 +232,9 @@ import IOKit.pwr_mgt
     controlChanged()
     allow.title = local ? "允许操作" : "允许控制"
     allow.isEnabled = active == nil
-    path.stringValue = local ? "仅共享选定窗口。" : "勾选允许控制后，持有邀请的人可点击、输入并执行应用内操作。仅限可信设备。"
+    path.stringValue = local ? "仅共享选定窗口。" : "密码登录的 AI 可读取窗口和控件。允许控制后可填表和点击。请仅分享给可信设备。"
     if entireDesktop {
-      path.stringValue = "共享所选显示器的全部内容。允许控制后，键盘跟随系统焦点，可能作用于其他屏幕。"
+      path.stringValue = "密码登录的 AI 可读取屏内窗口和控件。允许控制后可填表和点击，键盘可能作用于其他屏幕。"
     }
     desktop.isEnabled = active == nil && local && picker.indexOfSelectedItem > monitors.count
     addresses.isEnabled = active == nil && !local
@@ -969,7 +969,7 @@ import IOKit.pwr_mgt
 }
 
 func validClipText(_ text: String) -> Bool {
-  (1...2048).contains(text.utf8.count) && !text.utf8.contains(0)
+  (1...1_048_576).contains(text.utf8.count) && !text.utf8.contains(0)
 }
 
 // Rust calls these only on a connection worker. Check the grant on the main

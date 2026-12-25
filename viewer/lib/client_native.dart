@@ -57,8 +57,23 @@ bool validEndpoint(String address) {
       url.fragment.isNotEmpty;
 }
 
+// Preserve the legacy state code for reconnect logic. Never display raw host text.
+class DesktopWait extends StateError {
+  DesktopWait(Object? reason)
+    : hint = switch (reason) {
+        'access' => '远端进程暂时无法访问当前桌面。连接已保持，正在等待恢复。',
+        'display' => '远端显示器状态发生变化。连接已保持，正在重新检查。',
+        'capture' => '远端画面采集失败。连接已保持，正在请求完整画面。',
+        'worker' => '共享服务在线，暂时连不上桌面进程。请检查远端登录和桌面共享状态。',
+        _ => '连接已保持。远端桌面暂不可用，恢复后将自动显示。',
+      },
+      super('desktop_wait');
+  final String hint;
+}
+
 /// UI-safe messages only. The original exception may include a secret URL.
 String connectionError(Object e) {
+  if (e is DesktopWait) return e.hint;
   if (e is StateError) {
     switch (e.message) {
       case 'bad_password':
@@ -77,6 +92,10 @@ String connectionError(Object e) {
         return '共享授权已失效或被拒绝，请获取新的链接。';
       case 'busy':
         return '共享端的查看名额已满，请稍后重试。';
+      case 'desktop_wait':
+        return '连接已保持。远端桌面暂不可用，恢复后将自动显示。';
+      case 'desktop_paused':
+        return '已连接共享服务，等待用户登录或桌面恢复。';
       case 'unavailable':
         return '远端窗口暂时不可用，正在重试。';
       case 'capture_failed':
@@ -350,6 +369,9 @@ class _Rust {
       copyOut: secure && m['copyOut'] == true,
       copied: secure && m['copyOut'] == true ? m['copied'] as String? : null,
       clipboard: secure && m['clipboard'] == true,
+      clipboardMaxBytes: secure && m['clipboardMaxBytes'] == 1048576
+          ? 1048576
+          : 2048,
       clipText: secure ? m['clipText'] as String? : null,
       control: secure && m['control'] == true,
       desktop: m['desktop'] == true,
@@ -535,7 +557,12 @@ class PilotTransport {
         'token': tcp.fragment,
     });
     final wire = utf8.encode('$body\n');
-    if (wire.length > 4096) throw StateError('request_too_large');
+    final transfer =
+        events.length == 1 &&
+        const {'pasteText', 'clipWrite'}.contains(events.single['kind']);
+    if (wire.length > (transfer ? 6 * 1048576 + 4096 : 4096)) {
+      throw StateError('request_too_large');
+    }
     socket.add(wire);
   }
 
@@ -732,12 +759,18 @@ class PilotTransport {
       if (input.length <= 1024) {
         final reply = jsonDecode(utf8.decode(input.smallReply()));
         if (reply is Map && reply['ok'] == false) {
+          if (reply['error'] == 'desktop_paused' &&
+              reply['resume'] == true &&
+              _socket is SecureSocket) {
+            throw DesktopWait(reply['reason']);
+          }
           throw StateError(switch (reply['error']) {
             'unauthorized' ||
             'forbidden' ||
             'invalid_token' ||
             'auth_failed' => 'unauthorized',
             'busy' => 'busy',
+            'desktop_paused' => 'desktop_paused',
             'unavailable' => 'unavailable',
             'capture_failed' => 'capture_failed',
             'window_changed' || 'window_unavailable' => 'window_changed',
@@ -828,7 +861,19 @@ class PilotTransport {
           (_socket as SecureSocket).selectedProtocol == 'pilot-avc2') {
         _avcDisabled = true;
       }
-      _disconnect();
+      if (error is StateError && error.message == 'desktop_wait') {
+        // The server ended the old capture and cancelled any remaining burst.
+        // Keep only the authenticated stream. Never replay actions on resume.
+        _setLane(null);
+        _offersCopies = false;
+        _firstOfPair = false;
+        _prefetchedBase = null;
+        _frames = FrameWindow();
+        _motion = MotionPolicy();
+        _decoder?.stopAudio();
+      } else {
+        _disconnect();
+      }
       rethrow;
     }
   }

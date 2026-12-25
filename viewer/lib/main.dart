@@ -28,9 +28,9 @@ const border = PilotColors.line;
 
 bool validClipText(String text) =>
     text.isNotEmpty &&
-    text.length <= 2048 &&
+    text.length <= 1048576 &&
     !text.contains('\u0000') &&
-    utf8.encode(text).length <= 2048;
+    utf8.encode(text).length <= 1048576;
 
 void main() {
   registerViewerFontLicense();
@@ -156,6 +156,16 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
 
   late final input = RemoteInput(wake: _wake, readPaste: _readPaste);
 
+  bool get _largeClipboard => frame?.clipboardMaxBytes == 1048576;
+  String get _clipLimitNotice => _largeClipboard
+      ? '仅支持 1 MiB 以内的非空纯文本。'
+      : '旧版共享端仅支持 2 KiB 以内的纯文本，请分段发送或升级共享端。';
+  bool _canSendText(String text) =>
+      validClipText(text) &&
+      (_largeClipboard ||
+          (utf8.encode(text).length <= 2048 &&
+              utf8.encode(jsonEncode(text)).length <= 3400));
+
   Future<String?> _readPaste() async {
     final epoch = _clipEpoch;
     bool ready() =>
@@ -171,10 +181,8 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
     try {
       final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
       if (!ready()) return null;
-      if (text == null ||
-          !validClipText(text) ||
-          utf8.encode(jsonEncode(text)).length > 3400) {
-        _notice('仅支持 2048 字节以内的纯文本。');
+      if (text == null || !_canSendText(text)) {
+        _notice(_clipLimitNotice);
         return null;
       }
       return text;
@@ -219,6 +227,7 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
   Offset pan = Offset.zero;
   bool busy = false;
   String? problem;
+  bool _waitingDesktop = false;
 
   @override
   void initState() {
@@ -358,17 +367,12 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
       if (send) {
         final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
         if (!_canClip || epoch != _clipEpoch) return;
-        if (text == null || !validClipText(text)) {
+        if (text == null || !_canSendText(text)) {
           setState(_forgetClip);
-          _notice('仅支持 2048 字节以内的纯文本。');
+          _notice(_clipLimitNotice);
           return;
         }
         event['text'] = text;
-        if (utf8.encode(jsonEncode([event])).length > 3700) {
-          setState(_forgetClip);
-          _notice('编码后文本过长，请分段发送。');
-          return;
-        }
       }
       _clipRequest = event;
       _wake();
@@ -445,6 +449,7 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
         _sendingInput ||
         _frameBarrier ||
         !input.pending ||
+        input.pastePending ||
         client?.independentInput != true) {
       return;
     }
@@ -465,6 +470,7 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
         !shown.control ||
         !shown.desktop ||
         !shown.instant ||
+        input.pastePending ||
         !input.pending) {
       return;
     }
@@ -530,7 +536,8 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
     try {
       final connection = client ??=
           widget.createClient?.call() ?? PilotClient();
-      final independent = connection.independentInput || _sendingInput;
+      final independent =
+          (connection.independentInput && !input.pastePending) || _sendingInput;
       if (independent) _scheduleInput();
       if (link == _Link.paused && independent) return;
       final buffered = connection.prefetched;
@@ -713,6 +720,7 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
           old?.dispose();
         });
       }
+      _waitingDesktop = false;
       backoff = 250;
       // The remote desktop can be moving even while this viewer has no
       // input focus. Keep pulling across a few duplicate capture samples.
@@ -749,11 +757,12 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
         link = _Link.paused;
         return;
       }
+      _waitingDesktop = error is StateError && error.message == 'desktop_wait';
       problem = connectionError(error);
       // PilotClient.next resets its decoder before rethrowing.
       setState(() => link = _Link.reconnecting);
-      delay = backoff;
-      backoff = math.min(4000, backoff * 2);
+      delay = _waitingDesktop ? 500 : backoff;
+      if (!_waitingDesktop) backoff = math.min(4000, backoff * 2);
     } finally {
       busy = false;
       _frameBarrier = false;
@@ -1007,7 +1016,7 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
             ? '控制中'
             : '实时',
       _Link.paused => '已暂停',
-      _Link.reconnecting => '重连中',
+      _Link.reconnecting => _waitingDesktop ? '等待桌面' : '重连中',
       _Link.connecting => '连接中',
     };
     final color = link == _Link.live && !rejected
@@ -1342,7 +1351,9 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
               ),
             if (image == null || link == _Link.reconnecting)
               ColoredBox(
-                color: const Color(0xf5f2f6fd),
+                color: _waitingDesktop
+                    ? const Color(0xfff2f6fd)
+                    : const Color(0xf5f2f6fd),
                 child: Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -1372,6 +1383,7 @@ class _PilotViewerState extends State<PilotViewer> with WidgetsBindingObserver {
                         textAlign: TextAlign.center,
                       ),
                       if (link == _Link.reconnecting &&
+                          !_waitingDesktop &&
                           replaceInvite != null) ...[
                         const SizedBox(height: 18),
                         FilledButton.tonalIcon(

@@ -60,6 +60,7 @@ fn audio_samples(msg: &Value) -> Option<Vec<u8>> {
         parse(&msg["audio"]).filter(|pcm| pcm.len().is_multiple_of(2))
     }
 }
+const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 const MAX_INPUT: usize = 40 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -73,6 +74,12 @@ pub struct Frame {
     pub window: Value,
     pub controls: Value,
     pub desktop: bool,
+    pub focus_epoch: Option<u64>,
+    pub focus_rect: Option<[usize; 4]>,
+    pub control_busy: bool,
+    pub mac_app: Option<String>,
+    pub windows_app: Option<String>,
+    pub app_error: Option<String>,
     pub display_modes: Value,
     pub cursor: Value,
     pub paste_text: bool,
@@ -86,6 +93,7 @@ pub struct Frame {
     pub copy_out: bool,
     pub copied: Option<String>,
     pub clipboard: bool,
+    pub clipboard_max_bytes: usize,
     pub clip_text: Option<String>,
 }
 
@@ -684,16 +692,76 @@ impl Decoder {
             msg["clipboard"] == true && msg["desktop"] == true && msg["control"] == true;
         let copy_out = msg["copyOut"] == true && msg["desktop"] == true && msg["control"] == true;
         Ok(Frame {
+            focus_epoch: msg["focusEpoch"].as_u64(),
+            focus_rect: serde_json::from_value::<[usize; 4]>(msg["focusRect"].clone())
+                .ok()
+                .filter(|&[x, y, w, h]| {
+                    msg["focusEpoch"].is_u64()
+                        && msg["control"] == true
+                        && msg["desktop"] == true
+                        && w > 0
+                        && h > 0
+                        && x.checked_add(w).is_some_and(|n| n <= width)
+                        && y.checked_add(h).is_some_and(|n| n <= height)
+                }),
+            mac_app: msg["macApp"]
+                .as_str()
+                .filter(|v| {
+                    msg["control"] == true
+                        && msg["windowsApp"].is_null()
+                        && matches!(
+                            *v,
+                            "terminal" | "textedit" | "finder" | "safari" | "calculator" | "other"
+                        )
+                })
+                .map(str::to_owned),
+            windows_app: msg["windowsApp"]
+                .as_str()
+                .filter(|v| {
+                    msg["control"] == true
+                        && matches!(*v, "powershell" | "notepad" | "explorer" | "other")
+                })
+                .map(str::to_owned),
+            app_error: msg["appError"]
+                .as_str()
+                .filter(|v| {
+                    matches!(
+                        *v,
+                        "launch_failed"
+                            | "window_not_found"
+                            | "ambiguous_window"
+                            | "focus_denied"
+                            | "focus_changed"
+                            | "stale_image"
+                            | "stale_controls"
+                            | "unstable_window"
+                            | "unsupported_input"
+                    )
+                })
+                .map(str::to_owned),
+            control_busy: msg["desktop"] == true
+                && msg["control"] != true
+                && msg["controlBusy"] == true,
             copy_out,
             copied: msg["copied"]
                 .as_str()
-                .filter(|s| copy_out && !s.is_empty() && s.len() <= 2048 && !s.contains('\0'))
+                .filter(|s| {
+                    copy_out && !s.is_empty() && s.len() <= MAX_CLIPBOARD_BYTES && !s.contains('\0')
+                })
                 .map(str::to_owned),
             clipboard,
+            clipboard_max_bytes: if msg["clipboardMaxBytes"] == MAX_CLIPBOARD_BYTES {
+                MAX_CLIPBOARD_BYTES
+            } else {
+                2048
+            },
             clip_text: msg["clipText"]
                 .as_str()
                 .filter(|s| {
-                    clipboard && msg["inputOk"] == true && s.len() <= 2048 && !s.contains('\0')
+                    clipboard
+                        && msg["inputOk"] == true
+                        && s.len() <= MAX_CLIPBOARD_BYTES
+                        && !s.contains('\0')
                 })
                 .map(str::to_owned),
             rgba: if copy_pixels {
@@ -720,7 +788,9 @@ impl Decoder {
                 }
                 _ => Value::Null,
             },
-            paste_text: msg["desktop"] == true && msg["control"] == true && msg["pasteText"] == true,
+            paste_text: msg["desktop"] == true
+                && msg["control"] == true
+                && msg["pasteText"] == true,
             ime: msg["ime"] == true,
             win_ime: msg["ime"] == true
                 && msg["winIme"] == true
@@ -785,7 +855,7 @@ mod ffi {
             .and_then(|text| s.decoder.decode_frame(text, false))
         {
             Ok(f) => {
-                s.metadata=json!({"copyRect":s.decoder.motion_copy,"damage":s.decoder.damage,"width":f.width,"height":f.height,"seq":f.seq,"kind":f.kind,"window":f.window,"controls":f.controls,"cursor":f.cursor,"ime":f.ime,"winIme":f.win_ime,"pasteText":f.paste_text,"instant":f.instant,"inputLane":s.decoder.input_lane.take(),"desktop":f.desktop,"displayModes":f.display_modes,"control":f.control,"audio":f.audio.is_some(),"soundModes":f.sound_modes,"copyOut":f.copy_out,"copied":f.copied,"clipboard":f.clipboard,"clipText":f.clip_text,"inputOk":f.input_ok}).to_string().into_bytes();
+                s.metadata=json!({"copyRect":s.decoder.motion_copy,"damage":s.decoder.damage,"width":f.width,"height":f.height,"seq":f.seq,"kind":f.kind,"window":f.window,"controls":f.controls,"cursor":f.cursor,"ime":f.ime,"winIme":f.win_ime,"pasteText":f.paste_text,"instant":f.instant,"inputLane":s.decoder.input_lane.take(),"desktop":f.desktop,"displayModes":f.display_modes,"control":f.control,"audio":f.audio.is_some(),"soundModes":f.sound_modes,"copyOut":f.copy_out,"copied":f.copied,"clipboard":f.clipboard,"clipboardMaxBytes":f.clipboard_max_bytes,"clipText":f.clip_text,"inputOk":f.input_ok}).to_string().into_bytes();
                 s.audio = f.audio.unwrap_or_default();
                 1
             }
@@ -1084,7 +1154,12 @@ mod tests {
             Some("你好")
         );
         assert!(!decoder.decode(&update().to_string()).unwrap().clipboard);
-        msg["clipText"] = json!("a".repeat(2049));
+        msg["clipboardMaxBytes"] = json!(MAX_CLIPBOARD_BYTES);
+        msg["clipText"] = json!("a".repeat(MAX_CLIPBOARD_BYTES));
+        let frame = Decoder::default().decode(&msg.to_string()).unwrap();
+        assert_eq!(frame.clipboard_max_bytes, MAX_CLIPBOARD_BYTES);
+        assert_eq!(frame.clip_text.unwrap().len(), MAX_CLIPBOARD_BYTES);
+        msg["clipText"] = json!("a".repeat(MAX_CLIPBOARD_BYTES + 1));
         assert!(
             Decoder::default()
                 .decode(&msg.to_string())

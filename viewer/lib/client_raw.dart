@@ -20,6 +20,7 @@ class DecodedFrame {
   final bool copyOut;
   final String? copied;
   final bool clipboard;
+  final int clipboardMaxBytes;
   final String? clipText;
   DecodedFrame(
     Uint8List rgba,
@@ -38,6 +39,7 @@ class DecodedFrame {
     this.copyOut = false,
     this.copied,
     this.clipboard = false,
+    this.clipboardMaxBytes = 2048,
     this.clipText,
     this.control = false,
     this.desktop = false,

@@ -152,7 +152,7 @@ final class LocalSocket {
             guard running, reply(fd, line) else { return }
             line.removeAll(keepingCapacity: true)
           } else {
-            guard line.count < 8192 else { return }
+            guard line.count < 8192 + 6 * 1_048_576 else { return }
             line.append(byte)
           }
         }

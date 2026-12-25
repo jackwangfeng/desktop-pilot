@@ -313,21 +313,26 @@ impl Memory {
             }))?
         .try_into()
         .map_err(|_| "memory_database_error")?;
-        let key = blake3::keyed_hash(
-            &salt,
-            format!("{}:{intent}", std::env::consts::OS).as_bytes(),
-        )
-        .to_hex()
-        .to_string();
+        // Keep the old exact key readable. For fully parsed forms, use the
+        // same scope, field set, button sequence and receipt as skill lookup.
+        let keyed = |id: &str| {
+            blake3::keyed_hash(&salt, format!("{}:{id}", std::env::consts::OS).as_bytes())
+                .to_hex()
+                .to_string()
+        };
+        let exact = keyed(&intent);
+        let key = values
+            .and_then(|v| catalog::semantic::form_id(task, scope, v))
+            .map_or_else(|| exact.clone(), |(id, _)| keyed(&id));
         // One snapshot even if another worker forgets or adds a task concurrently.
         let (successes, failures, last, last_unconfirmed) = db(self.0.query_row(
             "SELECT count(*) FILTER(WHERE ok=1), count(*) FILTER(WHERE ok=0),
-              (SELECT actions FROM entries WHERE task_key=?1 AND ok=1 AND actions!='[]'
+              (SELECT actions FROM entries WHERE task_key IN (?1,?2) AND ok=1 AND actions!='[]'
                 ORDER BY id DESC LIMIT 1),
               (SELECT error IN ('outcome_unknown','receipt_timeout') FROM entries
-                WHERE task_key=?1 ORDER BY id DESC LIMIT 1)
-             FROM entries WHERE task_key=?1",
-            [&key],
+                WHERE task_key IN (?1,?2) ORDER BY id DESC LIMIT 1)
+             FROM entries WHERE task_key IN (?1,?2)",
+            [&key, &exact],
             |r| {
                 Ok((
                     r.get(0)?,

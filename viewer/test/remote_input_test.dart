@@ -505,8 +505,8 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
   test('clipboard size limits and invitation support', () {
-    expect(validClipText('😃' * 512), isTrue);
-    for (final text in ['', '😃' * 513, 'a\u0000b']) {
+    expect(validClipText('😃' * 262144), isTrue);
+    for (final text in ['', '😃' * 262144 + 'a', 'a\u0000b']) {
       expect(validClipText(text), isFalse);
     }
     for (final text in [

@@ -26,7 +26,7 @@ pub enum Provider {
     Adaptive {
         port: u16,
         model: String,
-        #[serde(skip)]
+        #[serde(default, rename = "review", deserialize_with = "adaptive::with_review")]
         planner: Box<adaptive::Planner>,
     },
     Discover {
@@ -62,6 +62,14 @@ struct Response {
 }
 
 impl ModelProvider for Provider {
+    fn route_stats(&self) -> Option<(usize, usize)> {
+        match self {
+            Self::Adaptive { planner, .. } => {
+                Some((planner.stats.fast_requests, planner.stats.reviews))
+            }
+            _ => None,
+        }
+    }
     fn form_stats(&self) -> Option<(usize, usize)> {
         match self {
             Self::Adaptive { planner, .. } => {

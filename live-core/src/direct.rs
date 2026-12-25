@@ -21,6 +21,9 @@ const AUTH_TIME: Duration = Duration::from_secs(4);
 const MAX_PENDING: usize = 12;
 const MAX_VIEWERS: usize = 4;
 const MAX_REQUEST: usize = 4096;
+pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
+// One UTF-8 control byte may expand to six JSON bytes (\u0001).
+const MAX_CLIP_REQUEST: usize = 6 * MAX_CLIPBOARD_BYTES + MAX_REQUEST;
 const INPUT_LIFETIME: Duration = Duration::from_secs(3);
 const MAX_REPLY: u64 = 40 * 1024 * 1024;
 type Tls = StreamOwned<ServerConnection, TcpStream>;
@@ -49,13 +52,42 @@ pub fn addresses() -> Vec<String> {
     ips
 }
 
+/// A trusted local transport supplied by the Windows service. The second
+/// handle interrupts pending reads when the viewer or service disconnects.
+pub type DesktopConnector =
+    Arc<dyn Fn() -> io::Result<(Box<dyn Channel>, Box<dyn Channel>)> + Send + Sync>;
+
+/// Only these coarse reasons may leave an authenticated host. Never forward
+/// raw OS errors, process details, desktop names or arbitrary local text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopPause {
+    Unavailable,
+    Access,
+    Display,
+    Capture,
+    Worker,
+}
+
+impl DesktopPause {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::Access => "access",
+            Self::Display => "display",
+            Self::Capture => "capture",
+            Self::Worker => "worker",
+        }
+    }
+}
+
 enum Source {
+    Resident(DesktopConnector),
     Tcp(SocketAddrV4, String),
     #[cfg(unix)]
     Unix(String),
 }
 
-trait Channel: Read + Write + Send {
+pub trait Channel: Read + Write + Send {
     fn stop(&self);
 }
 impl Channel for TcpStream {
@@ -96,6 +128,7 @@ impl Source {
     fn connect(&self, peer: &Peer) -> io::Result<BufReader<Box<dyn Channel>>> {
         let timeout = Some(Duration::from_secs(6));
         let (socket, interrupt): (Box<dyn Channel>, Box<dyn Channel>) = match self {
+            Self::Resident(connect) => connect()?,
             Self::Tcp(addr, _) => {
                 let s = TcpStream::connect_timeout(&(*addr).into(), Duration::from_secs(2))?;
                 s.set_nodelay(true)?;
@@ -118,6 +151,7 @@ impl Source {
     fn request(&self, base: Option<u64>) -> Value {
         let mut request = json!({"op":"live","base":base});
         match self {
+            Self::Resident(_) => request["token"] = json!("local-pipe"),
             Self::Tcp(_, key) => request["token"] = json!(key),
             #[cfg(unix)]
             Self::Unix(_) => {}
@@ -199,6 +233,50 @@ pub(crate) fn sanitize(reply: &Value) -> io::Result<Value> {
     }
     if reply["control"] == true && reply["preview"] != true {
         msg["control"] = Value::Bool(true);
+        if msg["desktop"] == true
+            && let Some(epoch) = reply["focusEpoch"].as_u64()
+        {
+            msg["focusEpoch"] = json!(epoch);
+            if let Ok([x, y, w, h]) = serde_json::from_value::<[u32; 4]>(reply["focusRect"].clone())
+                && w > 0
+                && h > 0
+                && u64::from(x) + u64::from(w) <= video["size"][0].as_u64().unwrap_or(0)
+                && u64::from(y) + u64::from(h) <= video["size"][1].as_u64().unwrap_or(0)
+            {
+                msg["focusRect"] = json!([x, y, w, h]);
+            }
+        }
+        let platform = match (reply["windowsApp"].as_str(), reply["macApp"].as_str()) {
+            (Some("notepad" | "powershell" | "explorer" | "other"), None) => Some("windowsApp"),
+            (
+                None,
+                Some("terminal" | "textedit" | "finder" | "safari" | "calculator" | "other"),
+            ) => Some("macApp"),
+            _ => None,
+        };
+        if msg["desktop"] == true
+            && let Some(key) = platform
+        {
+            msg[key] = reply[key].clone();
+            if reply["inputOk"] == false
+                && matches!(
+                    reply["appError"].as_str(),
+                    Some(
+                        "launch_failed"
+                            | "window_not_found"
+                            | "ambiguous_window"
+                            | "focus_denied"
+                            | "focus_changed"
+                            | "stale_image"
+                            | "stale_controls"
+                            | "unstable_window"
+                            | "unsupported_input"
+                    )
+                )
+            {
+                msg["appError"] = reply["appError"].clone();
+            }
+        }
         if msg["desktop"] == true && cursor_valid(&reply["cursor"]) {
             msg["cursor"] = reply["cursor"].clone();
         }
@@ -225,6 +303,9 @@ pub(crate) fn sanitize(reply: &Value) -> io::Result<Value> {
 // image. Every subsequent response replaces it, including a revoked grant.
 #[derive(Clone)]
 struct Grant {
+    guided: Option<ai::Lease>,
+    windows_apps: bool,
+    mac_apps: bool,
     modes: Option<Value>,
     clipboard: bool,
     copy_out: bool,
@@ -253,6 +334,9 @@ impl Grant {
             h.as_u64().filter(|x| (1..=2160).contains(x))?,
         ];
         Some(Self {
+            guided: None,
+            mac_apps: msg["desktop"] == true && msg["macApp"].is_string(),
+            windows_apps: msg["desktop"] == true && msg["windowsApp"].is_string(),
             modes: msg.get("displayModes").and_then(display_modes),
             copy_out: msg["desktop"] == true && msg["copyOut"] == true,
             clipboard: msg["desktop"] == true && msg["clipboard"] == true,
@@ -276,6 +360,17 @@ impl Grant {
                 && event[y].as_u64().is_some_and(|y| y < self.size[1])
         };
         match event["kind"].as_str() {
+            Some("openApp" | "focusApp") => {
+                map.len() == 2
+                    && match event["app"].as_str() {
+                        Some("terminal" | "textedit" | "finder" | "safari" | "calculator") => {
+                            self.mac_apps
+                        }
+                        Some("powershell" | "notepad" | "explorer") => self.windows_apps,
+                        _ => false,
+                    }
+            }
+            Some("runDialog") => self.windows_apps && map.len() == 1,
             Some("resolution") if self.desktop => {
                 let Some(info) = &self.modes else {
                     return false;
@@ -319,6 +414,7 @@ impl Grant {
             Some("drag") => {
                 self.desktop && map.len() == 5 && inside("x", "y") && inside("toX", "toY")
             }
+            Some("shortcut") if self.mac_apps && event["key"] == "n" => map.len() == 2,
             Some("shortcut") => {
                 self.desktop
                     && map.len() == 2
@@ -389,6 +485,9 @@ struct Peer {
     upstream: Mutex<Option<Box<dyn Channel>>>,
     since: Instant,
     authenticated: AtomicBool,
+    // Only authenticated native screen readers can wait across a pause.
+    live: AtomicBool,
+    interrupted: AtomicBool,
 }
 impl Peer {
     fn stop(&self) {
@@ -413,25 +512,55 @@ pub use audio::AudioSink;
 // A configured desktop has independent capture streams. Only one stream may
 // advertise input/clipboard grants. AI and legacy single-stream sources retain
 // their exclusive permit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seat {
+    Native,
+    Observe,
+    Task,
+    Resume,
+    Retired,
+}
+
 #[derive(Default)]
-struct Viewers(Vec<Weak<Peer>>);
+struct Viewers(Vec<(Weak<Peer>, Seat)>);
 impl Viewers {
     fn prune(&mut self) {
-        self.0.retain(|p| p.strong_count() != 0);
+        self.0.retain(|(p, _)| p.strong_count() != 0);
     }
-    fn admit(&mut self, peer: &Arc<Peer>) -> bool {
+    fn admit(&mut self, peer: &Arc<Peer>, mut seat: Seat) -> bool {
         self.prune();
         if self.0.len() >= MAX_VIEWERS {
             return false;
         }
-        self.0.push(Arc::downgrade(peer));
+        // A new task may replace an AI writer, never a native viewer.
+        // Retired streams remain observers even when the new task exits.
+        if matches!(seat, Seat::Native | Seat::Task) {
+            for (_, old) in &mut self.0 {
+                if *old == Seat::Task {
+                    *old = Seat::Retired;
+                }
+            }
+        }
+        if matches!(seat, Seat::Task | Seat::Resume) {
+            seat = if self
+                .0
+                .iter()
+                .any(|(_, s)| matches!(s, Seat::Native | Seat::Task))
+            {
+                Seat::Retired
+            } else {
+                Seat::Task
+            };
+        }
+        self.0.push((Arc::downgrade(peer), seat));
         true
     }
     fn controls(&mut self, peer: &Arc<Peer>) -> bool {
         self.prune();
         self.0
-            .first()
-            .is_some_and(|p| std::ptr::eq(p.as_ptr(), Arc::as_ptr(peer)))
+            .iter()
+            .find(|(_, s)| matches!(s, Seat::Native | Seat::Task))
+            .is_some_and(|(p, _)| std::ptr::eq(p.as_ptr(), Arc::as_ptr(peer)))
     }
 }
 
@@ -439,6 +568,7 @@ struct Hub {
     lane: Mutex<input::Lane>,
     group: Option<u64>,
     viewers: Mutex<Viewers>,
+    transfer: Mutex<()>,
     access: Mutex<access::Access>,
     token: String,
     ai: Option<ai::Invitation>,
@@ -453,6 +583,8 @@ struct Hub {
     config: Arc<ServerConfig>,
     viewer: Mutex<()>,
     peers: Mutex<Vec<Weak<Peer>>>,
+    desktop_paused: AtomicBool,
+    pause_reason: Mutex<DesktopPause>,
     stopped: AtomicBool,
 }
 
@@ -480,13 +612,16 @@ type Authorized = (
     Option<u64>,
     bool,
     Preview,
+    bool,
+    Seat,
 );
 fn authorize(
     bytes: &[u8],
     secret: &[u8; 32],
     grant: Option<&Grant>,
 ) -> Result<Authorized, &'static str> {
-    if bytes.strip_suffix(b"\n").unwrap_or(bytes).len() > MAX_REQUEST {
+    let size = bytes.strip_suffix(b"\n").unwrap_or(bytes).len();
+    if size > MAX_CLIP_REQUEST || (size > MAX_REQUEST && grant.is_none()) {
         return Err("bad_request");
     }
     let req: Value = serde_json::from_slice(bytes).map_err(|_| "bad_request")?;
@@ -507,6 +642,12 @@ fn authorize(
     };
     let follow = req.get("follow");
     let input = req.get("input");
+    if size > MAX_REQUEST
+        && !matches!(input.and_then(Value::as_array).map(Vec::as_slice),
+            Some([event]) if matches!(event["kind"].as_str(), Some("clipWrite" | "pasteText")))
+    {
+        return Err("bad_request");
+    }
     let preview = match req.get("preview") {
         None => Preview::Normal,
         Some(v) if v == "compact" => Preview::Compact,
@@ -514,6 +655,18 @@ fn authorize(
         _ => return Err("bad_request"),
     };
     let burst = req["op"] == "burst";
+    let guided = req["guidedControls"] == true;
+    let seat = match req.get("desktopSeat") {
+        None => Seat::Native,
+        Some(v) if req["base"].is_null() && input.is_none() && !burst => match v.as_str() {
+            Some("observe") => Seat::Observe,
+            Some("task") => Seat::Task,
+            Some("resume") => Seat::Resume,
+            _ => return Err("bad_request"),
+        },
+        _ => return Err("bad_request"),
+    };
+    let mut mapped = None;
     if (req["op"] != "live" && !burst)
         || ((burst || preview != Preview::Normal) && (input.is_some() || !req["base"].is_u64()))
         || req.as_object().is_none_or(|map| {
@@ -522,6 +675,8 @@ fn authorize(
                     + usize::from(quality.is_some())
                     + usize::from(input.is_some())
                     + usize::from(req.get("sound").is_some())
+                    + usize::from(guided)
+                    + usize::from(seat != Seat::Native)
                     + usize::from(preview != Preview::Normal)
         })
     {
@@ -538,11 +693,21 @@ fn authorize(
             return Err("expired_frame");
         }
         let events = events.as_array().ok_or("invalid_input")?;
-        if !(1..=8).contains(&events.len())
+        if let [e] = events.as_slice()
+            && e["kind"] == "control"
+            && guided
+        {
+            let lease = permit.guided.as_ref().ok_or("invalid_input")?;
+            mapped = Some(json!([lease.desktop_event(e)?]));
+        } else if !(1..=8).contains(&events.len())
             || (events.len() != 1
-                && events
-                    .iter()
-                    .any(|e| clipboard::is_clip(e) || e["kind"] == "resolution"))
+                && events.iter().any(|e| {
+                    clipboard::is_clip(e)
+                        || matches!(
+                            e["kind"].as_str(),
+                            Some("resolution" | "openApp" | "focusApp" | "runDialog")
+                        )
+                }))
             || !events.iter().all(|e| permit.accepts(e))
         {
             return Err("invalid_input");
@@ -553,7 +718,17 @@ fn authorize(
         Some(Value::Bool(true)) if grant.is_some_and(|g| g.copy_out && Some(g.seq) == base) => true,
         _ => return Err("read_only"),
     };
-    Ok((base, input.cloned(), sound, follow, quality, burst, preview))
+    Ok((
+        base,
+        mapped.or_else(|| input.cloned()),
+        sound,
+        follow,
+        quality,
+        burst,
+        preview,
+        guided,
+        seat,
+    ))
 }
 
 mod web;
@@ -572,8 +747,15 @@ impl Hub {
         let Some(mut reader) = Transport::open(stream)? else {
             return Ok(());
         };
+        if self.group.is_some() && reader.tls().conn.alpn_protocol() == Some(b"pilot-aip1") {
+            return ai::password_session(self, reader, peer);
+        }
         let mut source = None;
         let mut _permit = None;
+        let mut admitted = false;
+        let mut agent_stream = false;
+        let mut suspend: Option<DesktopPause> = None;
+        let mut need_full = false;
         let mut audio = None;
         let mut grant = None;
         let mut copies = clipboard::Watch::default();
@@ -598,43 +780,73 @@ impl Hub {
         // A continuation has no input and never reuses a clipboard action.
         let mut continuation: Option<Authorized> = None;
         loop {
+            if let Some(reason) = suspend.take() {
+                // Discard every capability from the previous desktop, including
+                // the second half of a burst. Only the TLS connection survives.
+                if !peer.live.load(Ordering::Acquire) {
+                    return reader.reject("desktop_paused");
+                }
+                owner = input::Owner::new(&self.lane);
+                source = None;
+                peer.upstream.lock().unwrap().take();
+                audio = None;
+                grant = None;
+                copies = clipboard::Watch::default();
+                quality_base = None;
+                last_desktop = None;
+                continuation = None;
+                need_full = true;
+                reader.send(&json!({"ok":false,"error":"desktop_paused","resume":true,"reason":reason.code()}))?;
+            }
             let pushed = continuation.is_some();
-            let (base, input, sound, follow, quality, burst, preview) =
-                if let Some(next) = continuation.take() {
-                    next
+            let (base, input, sound, follow, quality, burst, preview, guided, seat) = if let Some(
+                next,
+            ) =
+                continuation.take()
+            {
+                next
+            } else {
+                let request = if grant
+                    .as_ref()
+                    .is_some_and(|g: &Grant| g.clipboard || g.paste_text)
+                {
+                    reader.read_clipboard()?
                 } else {
-                    let request = reader.read()?;
-                    if source.is_none()
-                        && matches!(reader, Transport::Native(_))
-                        && native_hd
-                        && let Ok(req) = serde_json::from_slice::<Value>(&request)
-                        && matches!(req["op"].as_str(), Some("login" | "input"))
-                    {
-                        if req["op"] == "input" {
-                            if !native_lan {
-                                return reader.reject("read_only");
-                            }
-                            return self.serve_input(reader, &peer, req);
+                    reader.read()?
+                };
+                if !admitted
+                    && matches!(reader, Transport::Native(_))
+                    && native_hd
+                    && let Ok(req) = serde_json::from_slice::<Value>(&request)
+                    && matches!(req["op"].as_str(), Some("login" | "input"))
+                {
+                    if req["op"] == "input" {
+                        if !native_lan {
+                            return reader.reject("read_only");
                         }
-                        let authorized = self.access.lock().unwrap().check(&req);
-                        if let Err(reason) = authorized {
-                            return reader.reject(reason);
-                        }
-                        if self.stopped.load(Ordering::Acquire) {
-                            return Ok(());
-                        }
-                        reader.send(&json!({"ok":true,"token": self.token}))?;
-                        if let Transport::Native(mut r) = reader {
-                            r.get_mut().conn.send_close_notify();
-                            r.get_mut().flush()?;
-                        }
+                        return self.serve_input(reader, &peer, req);
+                    }
+                    let authorized = self.access.lock().unwrap().check(&req);
+                    if let Err(reason) = authorized {
+                        return reader.reject(reason);
+                    }
+                    if self.stopped.load(Ordering::Acquire) {
                         return Ok(());
                     }
-                    match authorize(&request, &self.secret, grant.as_ref()) {
-                        Ok(base) => base,
-                        Err(error) => return reader.reject(error),
+                    reader.send(
+                        &json!({"ok":true,"token": self.token,"guidedControls":native_lan && !hd2,"desktopSeat":native_lan && !hd2}),
+                    )?;
+                    if let Transport::Native(mut r) = reader {
+                        r.get_mut().conn.send_close_notify();
+                        r.get_mut().flush()?;
                     }
-                };
+                    return Ok(());
+                }
+                match authorize(&request, &self.secret, grant.as_ref()) {
+                    Ok(base) => base,
+                    Err(error) => return reader.reject(error),
+                }
+            };
             if preview != Preview::Normal
                 && !(hd8 && native_lan && base == last_desktop && (preview != Preview::Avc || avc2))
             {
@@ -646,20 +858,32 @@ impl Hub {
             if self.stopped.load(Ordering::Acquire) {
                 return Ok(());
             }
+            if need_full && base.is_some() {
+                return reader.reject("expired_frame");
+            }
             if quality.is_some() && (quality_base.is_none() || quality_base != base) {
                 return reader.reject("bad_request");
             }
-            if source.is_none() {
+            if seat != Seat::Native && (admitted || !native_lan || hd2) {
+                return reader.reject("bad_request");
+            }
+            if !admitted {
                 if self.group.is_none() {
                     let Ok(guard) = self.viewer.try_lock() else {
                         return reader.reject("busy");
                     };
                     _permit = Some(guard);
                 }
-                if !self.viewers.lock().unwrap().admit(&peer) {
+                let _transfer = self.transfer.lock().unwrap();
+                agent_stream = seat != Seat::Native;
+                if !self.viewers.lock().unwrap().admit(&peer, seat) {
                     return reader.reject("busy");
                 }
-                audio = Some(self.audio.subscribe());
+                admitted = true;
+                peer.live.store(
+                    native_hd && matches!(reader, Transport::Native(_)),
+                    Ordering::Release,
+                );
                 peer.authenticated.store(true, Ordering::Release);
                 reader
                     .tls()
@@ -669,22 +893,56 @@ impl Hub {
                     } else {
                         120
                     })))?;
+            }
+            if peer.interrupted.swap(false, Ordering::AcqRel)
+                || self.desktop_paused.load(Ordering::Acquire)
+            {
+                suspend = Some(*self.pause_reason.lock().unwrap());
+                continue;
+            }
+            if source.is_none() {
                 source = match self.source.connect(&peer) {
+                    Err(_) if matches!(self.source, Source::Resident(_)) => {
+                        suspend = Some(DesktopPause::Worker);
+                        continue;
+                    }
                     Ok(s) => Some(s),
+                    Err(_) if self.desktop_paused.load(Ordering::Acquire) => {
+                        suspend = Some(*self.pause_reason.lock().unwrap());
+                        continue;
+                    }
                     Err(_) => return reader.reject("unavailable"),
                 };
+                audio = Some(self.audio.subscribe());
             }
             if self.stopped.load(Ordering::Acquire) {
                 return Ok(());
+            }
+            // Serialize handoff with actual input, including clipboard writes.
+            // Never hold the transfer gate while waiting for a viewer request.
+            let transfer = (agent_stream && (input.is_some() || follow))
+                .then(|| self.transfer.lock().unwrap());
+            if transfer.is_some() && !self.viewers.lock().unwrap().controls(&peer) {
+                return reader.reject("read_only");
             }
             let clip = input
                 .as_ref()
                 .and_then(|events| events.get(0))
                 .filter(|e| clipboard::is_clip(e));
             let src = source.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+            let inspect =
+                guided && native_lan && !hd2 && self.viewers.lock().unwrap().controls(&peer);
+            if input.as_ref().is_some_and(|e| e[0]["kind"] == "control") && !inspect {
+                return reader.reject("read_only");
+            }
+            let mut tree = None;
             let mut generation = None;
+            let mut paused = None;
             let reply = (|| -> io::Result<Value> {
                 let mut req = self.source.request(base);
+                if inspect {
+                    req["guidedControls"] = json!(true);
+                }
                 if preview == Preview::Compact {
                     req["compactPreview"] = Value::Bool(true);
                 }
@@ -716,6 +974,9 @@ impl Hub {
                     && self.viewers.lock().unwrap().controls(&peer)
                 {
                     req["nativeController"] = Value::Bool(true);
+                    if native_lan && !hd2 {
+                        req["appControl"] = Value::Bool(true);
+                    }
                 }
                 if follow && self.copies.get().is_none() {
                     req["follow"] = Value::Bool(true);
@@ -732,8 +993,33 @@ impl Hub {
                 writeln!(src.get_mut(), "{req}")?;
                 let bytes = line(src, MAX_REPLY)?;
                 let local: Value = serde_json::from_slice(&bytes)?;
+                if local["ok"] == false {
+                    paused = match local["error"].as_str() {
+                        Some("desktop_unavailable") => Some(DesktopPause::Unavailable),
+                        Some("desktop_access") => Some(DesktopPause::Access),
+                        Some("display_probe" | "display_changed" | "dpi_unavailable")
+                            if local["desktop"] == true =>
+                        {
+                            Some(DesktopPause::Display)
+                        }
+                        Some("capture_failed") if local["desktop"] == true => {
+                            Some(DesktopPause::Capture)
+                        }
+                        _ => None,
+                    };
+                    if paused.is_some() {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                }
                 generation = local["displayGeneration"].as_u64();
                 let mut clean = sanitize(&local)?;
+                if inspect
+                    && clean["desktop"] == true
+                    && clean["control"] == true
+                    && clean["focusEpoch"].is_u64()
+                {
+                    tree = ai::foreground(&local["guidedWindow"]);
+                }
                 if local["copyOut"] == true && clean["desktop"] == true && clean["control"] == true
                 {
                     clean["copyOut"] = Value::Bool(true);
@@ -748,9 +1034,38 @@ impl Hub {
             if self.stopped.load(Ordering::Acquire) {
                 return Ok(());
             }
+            if peer.interrupted.swap(false, Ordering::AcqRel)
+                || self.desktop_paused.load(Ordering::Acquire)
+            {
+                suspend = Some(*self.pause_reason.lock().unwrap());
+                continue;
+            }
+            suspend = paused.or_else(|| {
+                (reply.is_err() && matches!(self.source, Source::Resident(_)))
+                    .then_some(DesktopPause::Worker)
+            });
+            if suspend.is_some() {
+                continue;
+            }
             match reply {
                 Ok(mut value) => {
+                    if need_full && value["video"]["kind"] != "full" {
+                        return reader.reject("unavailable");
+                    }
+                    need_full = false;
+                    if !native_lan {
+                        value.as_object_mut().unwrap().remove("focusRect");
+                        value.as_object_mut().unwrap().remove("windowsApp");
+                        value.as_object_mut().unwrap().remove("macApp");
+                        value.as_object_mut().unwrap().remove("appError");
+                    }
+                    let _publish =
+                        (agent_stream && transfer.is_none()).then(|| self.transfer.lock().unwrap());
                     if !self.viewers.lock().unwrap().controls(&peer) {
+                        tree = None;
+                        if value["desktop"] == true && value["control"] == true {
+                            value["controlBusy"] = json!(true);
+                        }
                         for k in [
                             "control",
                             "instant",
@@ -759,6 +1074,11 @@ impl Hub {
                             "pasteText",
                             "cursor",
                             "inputOk",
+                            "focusEpoch",
+                            "focusRect",
+                            "windowsApp",
+                            "macApp",
+                            "appError",
                             "copied",
                             "copyOut",
                         ] {
@@ -783,17 +1103,30 @@ impl Hub {
                             }
                         }
                     }
+                    if value["clipboard"] == true
+                        || value["pasteText"] == true
+                        || value["copyOut"] == true
+                    {
+                        value["clipboardMaxBytes"] = json!(MAX_CLIPBOARD_BYTES);
+                    }
                     audio.as_ref().unwrap().attach(&mut value, sound);
                     quality_base = value
                         .get("displayModes")
                         .and_then(|_| value["video"]["seq"].as_u64());
-                    let next = Grant::advertised(&value);
-                    if native_lan {
+                    let mut next = Grant::advertised(&value);
+                    if let (Some(g), Some((rows, lease))) = (&mut next, tree) {
+                        g.guided = Some(lease);
+                        value["controls"] = rows;
+                    }
+                    // Task streams always dispatch on the checked main socket.
+                    if native_lan && !agent_stream {
                         owner.publish(&mut value, next.as_ref(), generation, pushed);
                     }
                     last_desktop = value["video"]["seq"]
                         .as_u64()
                         .filter(|_| value["desktop"] == true);
+                    drop(_publish);
+                    drop(transfer);
                     reader.send(&value)?;
                     grant = next;
                     if burst {
@@ -803,8 +1136,17 @@ impl Hub {
                         // Preserve only options that the just-sent frame still offers.
                         let follow = follow && grant.as_ref().is_some_and(|g| g.copy_out);
                         let quality = quality.filter(|_| quality_base == Some(seq));
-                        continuation =
-                            Some((Some(seq), None, sound, follow, quality, false, preview));
+                        continuation = Some((
+                            Some(seq),
+                            None,
+                            sound,
+                            follow,
+                            quality,
+                            false,
+                            preview,
+                            false,
+                            Seat::Native,
+                        ));
                     }
                 }
                 Err(_) => return reader.reject("unavailable"),
@@ -864,6 +1206,8 @@ impl Hub {
                         upstream: Mutex::new(None),
                         since: Instant::now(),
                         authenticated: AtomicBool::new(false),
+                        live: AtomicBool::new(false),
+                        interrupted: AtomicBool::new(false),
                     });
                     peers.push(Arc::downgrade(&peer));
                     let hub = self.clone();
@@ -935,17 +1279,126 @@ impl Direct {
         let ip = bind.parse().map_err(|_| "invalid_bind")?;
         Self::start_on(Source::parse(endpoint)?, ip)
     }
+    /// The caller owns a new directory restricted to the service and its operator.
+    pub fn provision_resident(dir: &std::path::Path, request: &Value) -> Result<(), &'static str> {
+        let file = dir.join("sharing.json");
+        if file.exists()
+            || request["op"] != "save"
+            || request["autoPort"] != false
+            || !request["password"].is_string()
+            || !request["startup"].is_object()
+        {
+            return Err("invalid_provision");
+        }
+        settings::command_at(request, &file, None)?;
+        Ok(())
+    }
+
+    /// Service mode uses an explicitly provisioned fixed password, a stable
+    /// address and a separate service-account identity. Never choose another NIC.
+    pub fn start_resident(
+        dir: &std::path::Path,
+        connect: DesktopConnector,
+    ) -> Result<Self, &'static str> {
+        let mut cfg = settings::Settings::read(&dir.join("sharing.json"))?;
+        let bind = cfg.startup["ip"].as_str().ok_or("missing_startup_grant")?;
+        if cfg.fixed.is_none() || !addresses().iter().any(|ip| ip == bind) {
+            return Err("invalid_bind");
+        }
+        let ip = bind.parse().map_err(|_| "invalid_bind")?;
+        let relay = if cfg.startup["relay"] == true {
+            let id: u32 = std::fs::read_to_string(dir.join("device-id"))
+                .map_err(|_| "invalid_id")?
+                .trim()
+                .parse()
+                .map_err(|_| "invalid_id")?;
+            if !(100_000_000..=999_999_999).contains(&id) {
+                return Err("invalid_id");
+            }
+            Some(id)
+        } else {
+            None
+        };
+        cfg.auto_port = false;
+        let identity = identity::open(&dir.join("identity/host.identity"), ip)?;
+        let direct = Self::bind_identity(Source::Resident(connect), ip, None, Some(cfg), identity)?;
+        if let Some(id) = relay {
+            direct.hub.access.lock().unwrap().id = id;
+        }
+        Ok(direct)
+    }
+    /// A temporary-only invitation alongside a resident broker never reads or updates
+    /// persistent settings, credentials, or the configured listener's CURRENT.
+    pub fn start_invitation(
+        endpoint: &str,
+        bind: &str,
+        prefer_default: bool,
+    ) -> Result<Self, &'static str> {
+        if !addresses().iter().any(|ip| ip == bind) {
+            return Err("invalid_bind");
+        }
+        Self::bind_invitation(
+            Source::parse(endpoint)?,
+            bind.parse().map_err(|_| "invalid_bind")?,
+            if prefer_default { 21118 } else { 0 },
+        )
+    }
+
+    fn bind_invitation(source: Source, ip: Ipv4Addr, port: u16) -> Result<Self, &'static str> {
+        // Preserve multi-viewer and fast-input support, but use a fresh
+        // certificate and temporary codes scoped to this invitation only.
+        Self::bind_with(
+            source,
+            ip,
+            None,
+            Some(settings::Settings {
+                auto_port: true,
+                port,
+                startup: Value::Null,
+                fixed: None,
+            }),
+        )
+    }
+
     pub fn start_configured(endpoint: &str, bind: &str) -> Result<Self, &'static str> {
+        Self::configured_on(endpoint, bind, None)
+    }
+
+    /// Explicitly use the interactive user's verifier and certificate, never
+    /// the service's. The independent port must not update saved preferences.
+    pub fn start_fixed_invitation(
+        endpoint: &str,
+        bind: &str,
+        prefer_default: bool,
+    ) -> Result<Self, &'static str> {
+        Self::configured_on(endpoint, bind, Some(if prefer_default { 21118 } else { 0 }))
+    }
+
+    fn configured_on(
+        endpoint: &str,
+        bind: &str,
+        invitation_port: Option<u16>,
+    ) -> Result<Self, &'static str> {
         if !addresses().iter().any(|ip| ip == bind) {
             return Err("invalid_bind");
         }
         let ip = bind.parse().map_err(|_| "invalid_bind")?;
         let mut current = settings::CURRENT.lock().map_err(|_| "share_settings")?;
-        let cfg = settings::load()?;
+        let mut cfg = settings::load()?;
+        if let Some(port) = invitation_port {
+            if cfg.fixed.is_none() {
+                return Err("fixed_password_required");
+            }
+            cfg.port = port;
+            cfg.auto_port = true;
+            cfg.startup = Value::Null;
+        }
         let source = Source::parse(endpoint)?;
         let identity = identity::open(&settings::path()?.with_file_name("host.identity"), ip)?;
         let direct = Self::bind_identity(source, ip, None, Some(cfg.clone()), identity)?;
-        settings::remember(cfg, direct.bound_port)?;
+        if invitation_port.is_none() {
+            settings::remember(cfg, direct.bound_port)?;
+        }
         *current = Arc::downgrade(&direct.hub);
         Ok(direct)
     }
@@ -1055,6 +1508,9 @@ impl Direct {
         } else {
             vec![b"pilot-hd1".to_vec(), b"http/1.1".to_vec()]
         };
+        if group.is_some() && ai.is_none() {
+            config.alpn_protocols.push(b"pilot-aip1".to_vec());
+        }
         if group.is_none() {
             config
                 .alpn_protocols
@@ -1083,8 +1539,11 @@ impl Direct {
             config: Arc::new(config),
             group,
             viewers: Mutex::default(),
+            transfer: Mutex::new(()),
             viewer: Mutex::new(()),
             peers: Mutex::new(Vec::new()),
+            desktop_paused: AtomicBool::new(false),
+            pause_reason: Mutex::new(DesktopPause::Unavailable),
             stopped: AtomicBool::new(false),
         });
         let worker = hub.clone();
@@ -1102,6 +1561,39 @@ impl Direct {
             cert,
         })
     }
+    /// Retire capture, AI and input sessions. Native viewers may keep their
+    /// TLS transport, but must obtain a fresh full frame before any input.
+    pub fn pause_desktop(&self, paused: bool) {
+        self.set_desktop_pause(paused.then_some(DesktopPause::Unavailable));
+    }
+
+    pub fn set_desktop_pause(&self, reason: Option<DesktopPause>) {
+        if let Some(reason) = reason {
+            *self.hub.pause_reason.lock().unwrap() = reason;
+        }
+        let paused = reason.is_some();
+        if !self.hub.desktop_paused.swap(paused, Ordering::AcqRel) && paused {
+            self.hub.lane.lock().unwrap().revoke();
+            for peer in self
+                .hub
+                .peers
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(Weak::upgrade)
+            {
+                if peer.live.load(Ordering::Acquire) {
+                    peer.interrupted.store(true, Ordering::Release);
+                    if let Some(source) = peer.upstream.lock().unwrap().take() {
+                        source.stop();
+                    }
+                } else {
+                    peer.stop();
+                }
+            }
+        }
+    }
+
     pub fn enable_copy_out(&self, source: Arc<dyn CopySource>) {
         let _ = self.hub.copies.set(source);
         self.set_copy_out(true);
@@ -1110,9 +1602,12 @@ impl Direct {
         self.set_copy_out(false);
     }
     fn set_copy_out(&self, enabled: bool) {
-        let _ = self.hub.copy_epoch.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            ((n % 2 == 1) != enabled).then(|| n.wrapping_add(1))
-        });
+        let _ = self
+            .hub
+            .copy_epoch
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                ((n % 2 == 1) != enabled).then(|| n.wrapping_add(1))
+            });
     }
     pub fn enable_clipboard(&self, clipboard: Arc<dyn Clipboard>) {
         let _ = self.hub.clipboard.set(clipboard);
@@ -1219,7 +1714,8 @@ mod tests {
             }
         }
         let tls = ClientConnection::new(Arc::new(config), "127.0.0.1".try_into().unwrap()).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        // Concurrent debug-mode password verification can take several seconds.
+        s.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
         BufReader::new(StreamOwned::new(tls, s))
     }
     fn expected_live(mut req: Value) -> Value {
@@ -1235,6 +1731,140 @@ mod tests {
         viewer.get_mut().write_all(&data).unwrap();
         viewer.get_mut().flush().unwrap();
         serde_json::from_slice(&line(viewer, 8192).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn paused_desktop_keeps_tls_but_replaces_capture_and_grants() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let std::net::SocketAddr::V4(local) = listener.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let direct = Direct::bind(
+            Source::Tcp(local, "a".repeat(64)),
+            Ipv4Addr::LOCALHOST,
+            None,
+        )
+        .unwrap();
+        let host = direct
+            .uri()
+            .split_once("://")
+            .unwrap()
+            .1
+            .split_once('#')
+            .unwrap()
+            .0;
+        let live = json!({"op":"live","token":direct.hub.token,"base":null});
+        let upstream = thread::spawn(move || {
+            for seq in 1..=6 {
+                let mut r = BufReader::new(listener.accept().unwrap().0);
+                let req: Value = serde_json::from_slice(&line(&mut r, 2048).unwrap()).unwrap();
+                assert!(req.get("input").is_none());
+                assert_eq!(req["base"], Value::Null);
+                let reply = match seq {
+                    2 => json!({"ok":false,"error":"desktop_unavailable"}),
+                    3 => json!({"ok":false,"error":"desktop_access"}),
+                    4 => json!({"ok":false,"error":"display_probe","desktop":true}),
+                    5 => {
+                        json!({"ok":false,"error":"capture_failed","desktop":true,"details":"private"})
+                    }
+                    _ => {
+                        json!({"ok":true,"desktop":true,"video":{"kind":"full","size":[100,80],"seq":seq}})
+                    }
+                };
+                writeln!(r.get_mut(), "{reply}").unwrap();
+                if seq == 1 {
+                    assert!(r.fill_buf().unwrap().is_empty());
+                }
+            }
+        });
+        let mut old = client(&direct, host);
+        assert_eq!(exchange(&mut old, live.clone())["video"]["seq"], 1);
+        direct.pause_desktop(true);
+        assert!(direct.active());
+        let mut invalid = live.clone();
+        invalid["token"] = json!("not-authorized");
+        assert_eq!(
+            exchange(&mut client(&direct, host), invalid)["error"],
+            "unauthorized"
+        );
+        for reason in [
+            DesktopPause::Unavailable,
+            DesktopPause::Access,
+            DesktopPause::Display,
+        ] {
+            direct.set_desktop_pause(Some(reason));
+            let blocked = exchange(&mut old, live.clone());
+            assert_eq!(blocked["error"], "desktop_paused");
+            assert_eq!(blocked["resume"], true);
+            assert_eq!(blocked["reason"], reason.code());
+        }
+        direct.pause_desktop(false);
+        for reason in ["unavailable", "access", "display", "capture"] {
+            let failed_read = exchange(&mut old, live.clone());
+            assert_eq!(
+                failed_read,
+                json!({"ok":false,"error":"desktop_paused","resume":true,"reason":reason})
+            );
+        }
+        assert_eq!(exchange(&mut old, live.clone())["video"]["seq"], 6);
+        // A short interruption entirely between polls still revokes the old base.
+        direct.pause_desktop(true);
+        direct.pause_desktop(false);
+        let mut stale = live;
+        stale["base"] = json!(6);
+        assert_eq!(exchange(&mut old, stale.clone())["error"], "desktop_paused");
+        assert_eq!(exchange(&mut old, stale)["error"], "expired_frame");
+        upstream.join().unwrap();
+    }
+
+    #[test]
+    fn resident_reconnects_with_a_fresh_desktop_after_pause() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ready = Arc::new(AtomicBool::new(false));
+        let online = ready.clone();
+        let source = Source::Resident(Arc::new(move || {
+            if !online.load(Ordering::Acquire) {
+                return Err(io::Error::other("no desktop"));
+            }
+            let socket = TcpStream::connect(addr)?;
+            Ok((Box::new(socket.try_clone()?), Box::new(socket)))
+        }));
+        let direct = Direct::bind(source, Ipv4Addr::LOCALHOST, None).unwrap();
+        let uri = direct.uri();
+        let host = uri.split_once("://").unwrap().1.split_once('#').unwrap().0;
+        let live = json!({"op":"live","token":direct.hub.token,"base":null});
+        let mut viewer = client(&direct, host);
+        let paused = exchange(&mut viewer, live.clone());
+        assert_eq!(paused["error"], "desktop_paused");
+        assert_eq!(paused["reason"], "worker");
+        ready.store(true, Ordering::Release);
+        let worker = thread::spawn(move || {
+            for seq in [1, 2] {
+                let mut r = BufReader::new(listener.accept().unwrap().0);
+                let req: Value = serde_json::from_slice(&line(&mut r, 2048).unwrap()).unwrap();
+                assert_eq!(req["op"], "live");
+                assert_eq!(req["token"], "local-pipe");
+                assert_eq!(req["base"], Value::Null);
+                assert!(req.get("input").is_none());
+                let reply = json!({"ok":true,"desktop":true,"control":true,"video":{"kind":"full","size":[100,80],"seq":seq}});
+                writeln!(r.get_mut(), "{reply}").unwrap();
+                if seq == 1 {
+                    // Crash after receiving input, before acknowledging it.
+                    let sent: Value = serde_json::from_slice(&line(&mut r, 2048).unwrap()).unwrap();
+                    assert_eq!(sent["input"][0]["key"], "enter");
+                }
+            }
+        });
+        assert_eq!(exchange(&mut viewer, live.clone())["video"]["seq"], 1);
+        let key = json!({"op":"live","token":direct.hub.token,"base":1,"input":[{"kind":"key","key":"enter"}]});
+        let lost = exchange(&mut viewer, key.clone());
+        assert_eq!(lost["error"], "desktop_paused");
+        assert_eq!(lost["resume"], true);
+        assert_eq!(lost["reason"], "worker");
+        assert_eq!(exchange(&mut viewer, live)["video"]["seq"], 2);
+        assert_eq!(exchange(&mut viewer, key)["error"], "expired_frame");
+        worker.join().unwrap();
     }
 
     #[test]
@@ -1536,6 +2166,94 @@ mod tests {
     }
 
     #[test]
+    fn task_replaces_ai_but_not_human_and_rejects_stale_input() {
+        let source = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint = format!(
+            "pilot://{}#{}",
+            source.local_addr().unwrap(),
+            "a".repeat(64)
+        );
+        let direct = Direct::bind_with(
+            Source::parse(&endpoint).unwrap(),
+            Ipv4Addr::LOCALHOST,
+            None,
+            Some(settings::Settings {
+                auto_port: false,
+                port: 0,
+                fixed: None,
+                startup: Value::Null,
+            }),
+        )
+        .unwrap();
+        let upstream = thread::spawn(move || {
+            let mut workers = vec![];
+            for _ in 0..6 {
+                let socket = source.accept().unwrap().0;
+                workers.push(thread::spawn(move || {
+                    let mut r = BufReader::new(socket);
+                    let mut seq = 0;
+                    while let Ok(bytes) = line(&mut r, 1024) {
+                        let req: Value = serde_json::from_slice(&bytes).unwrap();
+                        assert!(req.get("input").is_none(), "stale input reached host");
+                        seq += 1;
+                        let response = json!({"ok":true,"desktop":true,"control":true,"instant":true,
+                            "video":{"kind":"full","size":[100,80],"seq":seq}});
+                        writeln!(r.get_mut(),"{response}").unwrap();
+                    }
+                }));
+            }
+            for worker in workers {
+                worker.join().unwrap();
+            }
+        });
+        let addr = direct
+            .uri()
+            .strip_prefix("pilot+tls://")
+            .unwrap()
+            .split_once('#')
+            .unwrap()
+            .0;
+        let live = json!({"op":"live","base":null,"token":direct.hub.token});
+        let enter = |role: &str, expected: bool| {
+            let mut peer = client(&direct, addr);
+            let mut req = live.clone();
+            if !role.is_empty() {
+                req["desktopSeat"] = json!(role);
+            }
+            let msg = exchange(&mut peer, req);
+            assert_eq!(msg["control"] == true, expected, "{role} {msg}");
+            peer
+        };
+        let observer = enter("observe", false);
+        let mut first = enter("task", true);
+        let mut second = enter("task", true);
+        let resumed = enter("resume", false);
+        assert_eq!(exchange(&mut second, live.clone())["control"], true);
+        let mut stale = live.clone();
+        stale["base"] = json!(1);
+        stale["input"] = json!([{"kind":"move","x":3,"y":4}]);
+        assert_eq!(exchange(&mut first, stale)["error"], "read_only");
+        drop(first);
+        drop(observer);
+        let until = Instant::now() + Duration::from_secs(2);
+        while direct.access_info(u32::MAX).unwrap()["viewers"]
+            .as_u64()
+            .unwrap()
+            > 2
+        {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let human = enter("", true);
+        let mut blocked = enter("task", false);
+        assert_eq!(exchange(&mut second, live.clone())["controlBusy"], true);
+        drop(human);
+        assert_ne!(exchange(&mut blocked, live)["control"], true);
+        drop((resumed, second, blocked, direct));
+        upstream.join().unwrap();
+    }
+
+    #[test]
     fn configured_four_streams_handoff_and_rejoin() {
         let source = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let endpoint = format!(
@@ -1597,6 +2315,7 @@ mod tests {
             let msg = exchange(&mut peer, live.clone());
             assert_eq!(msg["video"]["seq"], 1);
             assert_eq!(msg["control"] == true, i == 0);
+            assert_eq!(msg["controlBusy"] == true, i != 0);
             assert_eq!(msg["copyOut"] == true, i == 0);
             assert!(msg["copied"].is_null());
             peers.push(peer);
@@ -1613,7 +2332,11 @@ mod tests {
         let mut watch = live.clone();
         watch["follow"] = json!(true);
         watch["base"] = json!(2);
-        for (base, text) in [(2, "中文🙂"), (3, "pilot+tls://example"), (4, "https://example/#web=test")] {
+        for (base, text) in [
+            (2, "中文🙂"),
+            (3, "pilot+tls://example"),
+            (4, "https://example/#web=test"),
+        ] {
             watch["base"] = json!(base);
             assert_eq!(exchange(&mut peers[0], watch.clone())["copied"], text);
         }
@@ -1623,7 +2346,9 @@ mod tests {
             assert!(Instant::now() < until);
             thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(exchange(&mut peers[0], live.clone())["control"], true);
+        let promoted = exchange(&mut peers[0], live.clone());
+        assert_eq!(promoted["control"], true);
+        assert!(promoted.get("controlBusy").is_none());
         let mut next = client(&direct, addr);
         let new = exchange(&mut next, live.clone());
         assert_eq!(new["video"]["seq"], 1);
@@ -1661,6 +2386,50 @@ mod tests {
             bind_error(&io::Error::from(io::ErrorKind::PermissionDenied)),
             "port_denied"
         );
+    }
+
+    #[test]
+    fn parallel_invitation_is_independent_of_existing_listener() {
+        let ip = Ipv4Addr::LOCALHOST;
+        let endpoint = format!("pilot://127.0.0.1:1234#{}", "e".repeat(64));
+        let source = || Source::parse(&endpoint).unwrap();
+        let permanent = "test-only-fixed-password";
+        let first = Direct::bind_with(
+            source(),
+            ip,
+            None,
+            Some(settings::Settings {
+                port: 0,
+                auto_port: false,
+                startup: Value::Null,
+                fixed: Some(settings::Verifier::new(permanent).unwrap()),
+            }),
+        )
+        .unwrap();
+        let info = first.access_info(u32::MAX).unwrap();
+        let live = || {
+            exchange(
+                &mut client(&first, info["address"].as_str().unwrap()),
+                json!({"op":"login","password":permanent}),
+            )
+        };
+        assert_eq!(live()["ok"], true);
+        let second = Direct::bind_invitation(source(), ip, first.bound_port).unwrap();
+        let next = second.access_info(0).unwrap();
+        assert_ne!(first.bound_port, second.bound_port);
+        assert_ne!(info["fingerprint"], next["fingerprint"]);
+        assert_eq!(next["fixed"], false);
+        let login = |password: &Value| {
+            exchange(
+                &mut client(&second, next["address"].as_str().unwrap()),
+                json!({"op":"login","password":password}),
+            )
+        };
+        assert_eq!(login(&json!(permanent))["error"], "unauthorized");
+        assert_eq!(login(&next["password"])["ok"], true);
+        assert_eq!(live()["ok"], true);
+        drop(second);
+        assert_eq!(live()["ok"], true);
     }
 
     #[test]
@@ -2267,6 +3036,9 @@ mod tests {
             serde_json::to_vec(&json!({"op":"live","base":5,"token":token,"input":input})).unwrap()
         };
         let mut grant = Grant {
+            windows_apps: false,
+            guided: None,
+            mac_apps: false,
             modes: None,
             clipboard: false,
             copy_out: false,
@@ -2293,7 +3065,9 @@ mod tests {
                 false,
                 None,
                 false,
-                Preview::Normal
+                Preview::Normal,
+                false,
+                Seat::Native
             ))
         );
         for event in [
@@ -2445,6 +3219,93 @@ mod tests {
     }
 
     #[test]
+    fn mac_apps_are_platform_specific_and_require_control() {
+        let mut r = json!({"ok":true,"video":{"kind":"same","size":[100,100],"seq":1},"desktop":true,"control":true,"macApp":"textedit"});
+        let clean = sanitize(&r).unwrap();
+        assert_eq!(clean["macApp"], "textedit");
+        let g = Grant::advertised(&clean).unwrap();
+        for name in ["terminal", "textedit", "finder", "safari", "calculator"] {
+            for kind in ["openApp", "focusApp"] {
+                assert!(g.accepts(&json!({"kind":kind,"app":name})));
+            }
+        }
+        assert!(g.accepts(&json!({"kind":"shortcut","key":"n"})));
+        for bad in [
+            json!({"kind":"openApp","app":"terminal","args":"extra"}),
+            json!({"kind":"openApp","app":"powershell"}),
+            json!({"kind":"runDialog"}),
+            json!({"kind":"focusApp","app":"/Applications/App.app"}),
+        ] {
+            assert!(!g.accepts(&bad));
+        }
+        for (field, value) in [
+            ("desktop", json!(false)),
+            ("control", json!(false)),
+            ("windowsApp", json!("other")),
+            ("macApp", json!("private")),
+        ] {
+            let old = r[field].clone();
+            r[field] = value;
+            assert!(sanitize(&r).unwrap()["macApp"].is_null());
+            r[field] = old;
+        }
+    }
+
+    #[test]
+    fn windows_apps_require_a_desktop_grant_and_fixed_name() {
+        let mut reply = json!({"ok":true,"video":{"kind":"same","size":[100,100],"seq":1},"desktop":true,"control":true});
+        let open = json!({"kind":"openApp","app":"powershell"});
+        let grant = |r: &Value| Grant::advertised(&sanitize(r).unwrap()).unwrap();
+        assert!(!grant(&reply).accepts(&open));
+        reply["windowsApp"] = json!("other");
+        assert!(grant(&reply).accepts(&open));
+        assert!(
+            !grant(&reply).accepts(&json!({"kind":"openApp","app":"powershell","args":"extra"}))
+        );
+        assert!(!grant(&reply).accepts(&json!({"kind":"openApp","app":"unlisted"})));
+        reply["desktop"] = json!(false);
+        assert!(!grant(&reply).accepts(&open));
+    }
+
+    #[test]
+    fn keyboard_bounds_are_private_and_clipped() {
+        let mut r = json!({"ok":true,"video":{"kind":"same","size":[320,240]},"control":true,
+            "desktop":true,"focusEpoch":2,"focusRect":[1,2,319,238]});
+        assert_eq!(sanitize(&r).unwrap()["focusRect"], r["focusRect"]);
+        for key in ["desktop", "control", "focusEpoch"] {
+            let mut test = r.clone();
+            test.as_object_mut().unwrap().remove(key);
+            assert!(sanitize(&test).unwrap().get("focusRect").is_none());
+        }
+        for bad in [
+            [1, 2, 320, 238],
+            [1, 2, 319, 239],
+            [0, 0, 0, 20],
+            [-1, 0, 10, 10],
+        ] {
+            r["focusRect"] = json!(bad);
+            assert!(sanitize(&r).unwrap().get("focusRect").is_none());
+        }
+    }
+
+    #[test]
+    fn focus_epoch_only_for_controlled_desktops() {
+        let reply = json!({"ok":true,"video":{"kind":"same"},"control":true,
+            "desktop":true,"focusEpoch":12});
+        assert_eq!(sanitize(&reply).unwrap()["focusEpoch"], 12);
+        for (key, value) in [
+            ("desktop", json!(false)),
+            ("control", json!(false)),
+            ("preview", json!(true)),
+            ("focusEpoch", json!("private")),
+        ] {
+            let mut test = reply.clone();
+            test[key] = value;
+            assert!(sanitize(&test).unwrap().get("focusEpoch").is_none());
+        }
+    }
+
+    #[test]
     fn cursor_is_bounded_and_only_for_controlled_desktops() {
         let mut reply = json!({"ok":true,"video":{"kind":"same"},"control":true,
             "desktop":true,"cursor":[1,1,0,0,"AAAA/w=="]});
@@ -2473,7 +3334,8 @@ mod tests {
         let grant = Grant::advertised(&msg).unwrap();
         assert!(grant.accepts(&event));
         assert!(grant.accepts(&json!({"kind":"pasteText","text":"pilot+tls://private"})));
-        for text in ["", &"a".repeat(2049)] {
+        assert!(grant.accepts(&json!({"kind":"pasteText","text":"a".repeat(MAX_CLIPBOARD_BYTES)})));
+        for text in ["", &"a".repeat(MAX_CLIPBOARD_BYTES + 1)] {
             assert!(!grant.accepts(&json!({"kind":"pasteText","text":text})));
         }
         for key in ["desktop", "pasteText", "control"] {
