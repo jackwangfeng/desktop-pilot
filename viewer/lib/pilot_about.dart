@@ -9,7 +9,7 @@ import 'pilot_update.dart'
 
 const pilotCompany = '深圳市玖陆零壹科技有限责任公司';
 const pilotVersion = '0.20.0';
-const pilotBuild = '95';
+const pilotBuild = '105';
 const _ink = PilotColors.ink;
 const _muted = PilotColors.muted;
 

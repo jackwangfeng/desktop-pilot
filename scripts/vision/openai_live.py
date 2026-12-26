@@ -167,7 +167,7 @@ START = """async sdp => {
 }"""
 
 PUSH = """async ({png,turn,rearm}) => {
-    if(seen.error || seen["session.closed"] || pc.connectionState!=="connected") return -1;
+    if(seen.error || seen["session.closed"] || pc.connectionState!=="connected") return [-1,null];
     if(png){
         const img = window.lastImage = new Image();
         img.src = "data:image/png;base64,"+png;
@@ -190,7 +190,18 @@ PUSH = """async ({png,turn,rearm}) => {
         channel.send(JSON.stringify({type:"session.instructions.append",event_id:"verify_ready_"+(window.base||0),
             delegation_id:null,content:"Check the current video now. Delegate immediately if the specified condition holds. Stay silent."}));
     }
-    return window.delegations.length-(window.base||0);
+    const base=window.base||0;
+    return [window.delegations.length-base,window.delegations[base]??null];
+}"""
+
+VIDEO_STATS = """async () => {
+    const report = {encoded:0, receiver_report:false, signal_count:window.delegations.length};
+    for (const item of (await video.sender.getStats()).values()) {
+        if (item.kind!=="video") continue;
+        if (item.type==="outbound-rtp") report.encoded+=item.framesEncoded||0;
+        if (item.type==="remote-inbound-rtp") report.receiver_report=true;
+    }
+    return report;
 }"""
 
 END = """async () => {
@@ -205,7 +216,7 @@ END = """async () => {
 
 
 @contextmanager
-def video_gate(model, condition, stats):
+def video_gate(model, condition, stats, *, diagnostics=False):
     """One delegation wakes one bounded task. Delegation itself never authorizes a write."""
     import websocket
     with probe_browser() as evaluate:
@@ -248,18 +259,24 @@ def video_gate(model, condition, stats):
 
             def push(png, turn, *, rearm=0):
                 nonlocal previous
-                count = evaluate(
+                count, first_turn = evaluate(
                     PUSH, {"png": png if rearm or previous != png else None, "turn": turn, "rearm": rearm}
                 )
                 if count < 0:
                     raise RuntimeError("live_disconnected")
                 stats["frames"] += int(previous != png)
                 stats["delegations"] = count
+                if first_turn is not None:
+                    stats["first_signal_turn"] = first_turn
+                else:
+                    stats.pop("first_signal_turn", None)
                 previous = png
                 stats["samples"] = stats.get("samples", 0) + 1
                 return count > 0
 
             yield push
+            if diagnostics:
+                stats.update(evaluate(VIDEO_STATS))
         finally:
             # A close failure must not turn an acknowledged write into a retry.
             try:

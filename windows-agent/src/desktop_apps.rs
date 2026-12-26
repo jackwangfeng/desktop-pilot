@@ -15,7 +15,7 @@ use windows_sys::Win32::{
         SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW},
         Threading::{
             CREATE_NEW_CONSOLE, GetCurrentProcess, OpenProcess, OpenProcessToken,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
         },
     },
     UI::WindowsAndMessaging::{
@@ -119,6 +119,38 @@ pub fn open(app: &str) -> bool {
     cmd.spawn().is_ok()
 }
 
+// Chromium window classes are also used by Electron. Require the expected
+// foreground process too. Never export a path, tab title or URL.
+fn browser(handle: HWND, firefox: bool) -> bool {
+    unsafe {
+        let mut pid = 0;
+        if GetWindowThreadProcessId(handle, &mut pid) == 0 {
+            return false;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let mut path = [0u16; 4096];
+        let mut len = path.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len);
+        CloseHandle(process);
+        if ok == 0 {
+            return false;
+        }
+        let path = String::from_utf16_lossy(&path[..len as usize]).to_ascii_lowercase();
+        let name = path.rsplit('\\').next().unwrap_or_default();
+        if firefox {
+            name == "firefox.exe"
+        } else {
+            matches!(
+                name,
+                "msedge.exe" | "chrome.exe" | "brave.exe" | "chromium.exe"
+            )
+        }
+    }
+}
+
 // These labels are visual hints only, never evidence of permission or identity.
 fn label(handle: HWND) -> &'static str {
     let mut buf = [0u16; 512];
@@ -126,6 +158,8 @@ fn label(handle: HWND) -> &'static str {
     match String::from_utf16_lossy(&buf[..n]).as_str() {
         "CabinetWClass" | "ExploreWClass" => "explorer",
         "Notepad" => "notepad",
+        "Chrome_WidgetWin_1" if browser(handle, false) => "browser",
+        "MozillaWindowClass" if browser(handle, true) => "browser",
         "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS" => {
             let len = unsafe { GetWindowTextW(handle, buf.as_mut_ptr(), 512) } as usize;
             let title = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
@@ -144,7 +178,7 @@ pub fn foreground() -> &'static str {
 }
 
 pub fn focus(app: &str) -> Result<(), &'static str> {
-    if program(app).is_none() || !available() {
+    if (app != "browser" && program(app).is_none()) || !available() {
         return Err("unsupported_input");
     }
     if foreground() == app {

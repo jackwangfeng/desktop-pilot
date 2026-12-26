@@ -76,6 +76,8 @@ pub struct Frame {
     pub desktop: bool,
     pub focus_epoch: Option<u64>,
     pub focus_rect: Option<[usize; 4]>,
+    pub browser_fill: bool,
+    pub browser_rect: Option<[usize; 4]>,
     pub control_busy: bool,
     pub mac_app: Option<String>,
     pub windows_app: Option<String>,
@@ -704,6 +706,23 @@ impl Decoder {
                         && x.checked_add(w).is_some_and(|n| n <= width)
                         && y.checked_add(h).is_some_and(|n| n <= height)
                 }),
+            browser_fill: msg["browserFill"] == true
+                && msg["windowsApp"] == "browser"
+                && msg["control"] == true,
+            browser_rect: serde_json::from_value::<[usize; 4]>(msg["browserRect"].clone())
+                .ok()
+                .filter(|&[x, y, w, h]| {
+                    (msg["windowsApp"] == "browser"
+                        || (msg["windowsApp"].is_null()
+                            && matches!(msg["macApp"].as_str(), Some("safari" | "browser"))))
+                        && msg["focusEpoch"].is_u64()
+                        && msg["control"] == true
+                        && msg["desktop"] == true
+                        && w > 0
+                        && h > 0
+                        && x.checked_add(w).is_some_and(|n| n <= width)
+                        && y.checked_add(h).is_some_and(|n| n <= height)
+                }),
             mac_app: msg["macApp"]
                 .as_str()
                 .filter(|v| {
@@ -711,7 +730,13 @@ impl Decoder {
                         && msg["windowsApp"].is_null()
                         && matches!(
                             *v,
-                            "terminal" | "textedit" | "finder" | "safari" | "calculator" | "other"
+                            "terminal"
+                                | "textedit"
+                                | "finder"
+                                | "safari"
+                                | "browser"
+                                | "calculator"
+                                | "other"
                         )
                 })
                 .map(str::to_owned),
@@ -719,7 +744,10 @@ impl Decoder {
                 .as_str()
                 .filter(|v| {
                     msg["control"] == true
-                        && matches!(*v, "powershell" | "notepad" | "explorer" | "other")
+                        && matches!(
+                            *v,
+                            "powershell" | "notepad" | "explorer" | "browser" | "other"
+                        )
                 })
                 .map(str::to_owned),
             app_error: msg["appError"]
@@ -727,7 +755,10 @@ impl Decoder {
                 .filter(|v| {
                     matches!(
                         *v,
-                        "launch_failed"
+                        "field_not_found"
+                            | "field_not_editable"
+                            | "field_not_empty"
+                            | "launch_failed"
                             | "window_not_found"
                             | "ambiguous_window"
                             | "focus_denied"

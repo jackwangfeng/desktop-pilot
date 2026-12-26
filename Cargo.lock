@@ -651,6 +651,7 @@ dependencies = [
  "flate2",
  "getrandom 0.3.4",
  "jpeg-decoder",
+ "jpeg-encoder",
  "libc",
  "libloading",
  "lz4_flex",

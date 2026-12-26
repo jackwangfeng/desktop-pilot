@@ -5,7 +5,15 @@ use super::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::sync::mpsc::{self, RecvTimeoutError};
 
+mod context;
+mod failure;
+mod flow;
 mod guide;
+mod observer;
+mod perception;
+mod runtime;
+mod streams;
+pub use streams::CHANNELS;
 #[cfg(target_os = "linux")]
 pub mod task;
 pub use guide::ACTIONS;
@@ -31,6 +39,11 @@ const RETRY_DELAYS: [u64; 4] = [250, 500, 1000, 2000];
 /// One worker owns the ordered TLS stream. Background reads never produce
 /// stdio messages and cannot interleave with a foreground input transaction.
 pub struct Desktop {
+    tap: observer::Tap,
+    last_peek: Option<Instant>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(target_os = "linux")]
+    goal_nonce: [u8; 16],
     write: bool,
     requests: mpsc::Sender<Option<Value>>,
     worker: Option<thread::JoinHandle<()>>,
@@ -38,6 +51,8 @@ pub struct Desktop {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
+        self.cancel
+            .store(u64::MAX, std::sync::atomic::Ordering::Release);
         let _ = self.requests.send(None);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -55,7 +70,15 @@ impl Desktop {
         Self::spawn(state, HEARTBEAT, IDLE)
     }
     fn spawn(mut state: State, heartbeat: Duration, idle: Duration) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        let goal_nonce = {
+            let mut salt = [0; 16];
+            getrandom::fill(&mut salt).map_err(|_| io::Error::other("entropy_unavailable"))?;
+            salt
+        };
         let write = state.write;
+        let cancel = state.runtime.cancel.clone();
+        let tap = state.tap.clone();
         let (requests, rx) = mpsc::channel();
         let (tx, replies) = mpsc::channel();
         let worker = thread::Builder::new()
@@ -69,14 +92,32 @@ impl Desktop {
                         break;
                     }
                     let tick = if state.baseline.is_some() {
-                        heartbeat.saturating_sub(state.last_capture.elapsed())
+                        let interval = state
+                            .monitor
+                            .as_ref()
+                            .map_or(heartbeat, |m| m.interval(heartbeat));
+                        state
+                            .subscription
+                            .as_ref()
+                            .map_or(interval, |s| s.interval(interval))
+                            .saturating_sub(state.last_capture.elapsed())
                     } else {
                         remaining
                     };
-                    match rx.recv_timeout(tick.min(remaining)) {
+                    let wait = if state.runtime.queue.is_some() {
+                        tick.min(Duration::from_millis(25))
+                    } else {
+                        tick
+                    };
+                    match rx.recv_timeout(wait.min(remaining)) {
                         Ok(None) => break,
                         Ok(Some(request)) => {
-                            let result = state.command(request);
+                            let mut result = state.command(request);
+                            if let Some(m) = state.monitor.as_mut()
+                                && result.get("view").is_some()
+                            {
+                                m.report(&mut result);
+                            }
                             if result["ok"] == true {
                                 activity = Instant::now();
                             }
@@ -85,7 +126,9 @@ impl Desktop {
                             }
                         }
                         Err(RecvTimeoutError::Timeout) if activity.elapsed() < idle => {
-                            if let Err(reason) = state.heartbeat() {
+                            if tick <= wait
+                                && let Err(reason) = state.heartbeat()
+                            {
                                 if reason == "connection_lost" {
                                     state.disconnected();
                                 } else {
@@ -97,10 +140,18 @@ impl Desktop {
                         Err(RecvTimeoutError::Timeout) => continue,
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
+                    if state.runtime.queue.is_some() && activity.elapsed() < idle {
+                        state.advance_queue();
+                    }
                 }
             })?;
         Ok(Self {
+            cancel,
+            tap,
+            last_peek: None,
             write,
+            #[cfg(target_os = "linux")]
+            goal_nonce,
             requests,
             replies,
             worker: Some(worker),
@@ -110,6 +161,45 @@ impl Desktop {
         self.write
     }
     pub fn command(&mut self, request: Value) -> Value {
+        if request == json!({"op":"peek"}) {
+            return streams::peek(&self.tap, &mut self.last_peek).unwrap_or_else(fail);
+        }
+        #[cfg(target_os = "linux")]
+        if request["op"] == "run_goal" {
+            let mut args = request;
+            args.as_object_mut().unwrap().remove("op");
+            return task::goal::run(self, args);
+        }
+        #[cfg(target_os = "linux")]
+        if request["op"] == "page_state" {
+            let mut shot = self.command(json!({"op":"look"}));
+            if shot["ok"] == true {
+                task::goal::inspect(&mut shot, request.get("region"));
+            }
+            return shot;
+        }
+        #[cfg(target_os = "linux")]
+        if request["op"] == "find_text" {
+            let mut shot = self.command(json!({"op":"look"}));
+            if shot["ok"] == true {
+                task::lookup(&mut shot, request["text"].as_str().unwrap_or_default())
+            }
+            return shot;
+        }
+        if request == json!({"op":"handoff"}) {
+            self.cancel
+                .store(u64::MAX, std::sync::atomic::Ordering::Release);
+        }
+        if request["op"] == "queue_cancel"
+            && request.as_object().is_some_and(|o| o.len() == 2)
+            && let Some(id) = request["queue"]
+                .as_str()
+                .and_then(|s| u64::from_str_radix(s, 16).ok())
+            && id != u64::MAX
+            && request["queue"] == format!("{id:016x}")
+        {
+            self.cancel.store(id, std::sync::atomic::Ordering::Release);
+        }
         let _ = self.requests.send(Some(request));
         self.replies.recv().unwrap_or_else(|_| fail("stopped"))
     }
@@ -239,7 +329,10 @@ fn events(mut q: Value, width: u64, height: u64) -> Result<Vec<Value>, &'static 
             json!({"kind":"physical","usage":q["usage"],"shift":q["shift"]})
         }
         "open_app" | "focus_window"
-            if n == 3 && q["app"].as_str().is_some_and(|app| APPS.contains(&app)) =>
+            if n == 3
+                && q["app"].as_str().is_some_and(|app| {
+                    APPS.contains(&app) || (app == "browser" && op == "focus_window")
+                }) =>
         {
             json!({"kind":if op=="open_app" {"openApp"} else {"focusApp"},"app":q["app"]})
         }
@@ -293,6 +386,9 @@ struct Lease {
     mac_apps: bool,
     focus_epoch: Option<u64>,
     focus_rect: Option<[usize; 4]>,
+    browser_rect: Option<[usize; 4]>,
+    #[cfg(target_os = "linux")]
+    browser_png: Option<Value>,
     blocked: Option<&'static str>,
     token: String,
     at: Instant,
@@ -307,6 +403,10 @@ struct Baseline {
     seq: u64,
 }
 struct State {
+    context: context::Context,
+    control_start: usize,
+    tap: observer::Tap,
+    runtime: runtime::Runtime,
     client: Agent,
     viewer: Option<super::lan::Viewer>,
     last_capture: Instant,
@@ -314,6 +414,8 @@ struct State {
     lease: Option<Lease>,
     view: Option<Lease>,
     baseline: Option<Baseline>,
+    monitor: Option<perception::Monitor>,
+    subscription: Option<streams::Subscription>,
     reconnected: bool,
     control_busy: bool,
     seat_requested: bool,
@@ -327,6 +429,10 @@ fn fail(reason: &str) -> Value {
 impl State {
     fn new(client: Agent, write: bool) -> Self {
         Self {
+            context: context::Context::default(),
+            control_start: 0,
+            runtime: runtime::Runtime::default(),
+            tap: observer::Tap::default(),
             client,
             viewer: None,
             last_capture: Instant::now(),
@@ -334,6 +440,8 @@ impl State {
             lease: None,
             view: None,
             baseline: None,
+            monitor: None,
+            subscription: None,
             reconnected: false,
             control_busy: false,
             seat_requested: false,
@@ -344,9 +452,14 @@ impl State {
         self.viewer.is_none() && self.client.socket.is_none() && self.client.local.is_none()
     }
     fn disconnected(&mut self) {
+        self.context = context::Context::default();
+        self.control_start = 0;
+        self.runtime.invalidate();
         self.client = Agent::default();
         self.lease = None;
         self.baseline = None;
+        self.monitor = None;
+        self.subscription = None;
         self.view = None;
         self.control_busy = false;
         self.reconnected = true;
@@ -359,7 +472,11 @@ impl State {
         if self.baseline.is_none() {
             return Ok(());
         }
-        let f = self.capture(None, false)?;
+        let inspect = self.subscription.as_ref().is_some_and(|s| s.inspect());
+        let f = self.capture_with_controls(None, false, inspect)?;
+        if inspect && let Some(m) = self.monitor.as_mut() {
+            m.controls(f.seq, &f.controls);
+        }
         let d = &self.client.decoder;
         let b = self.baseline.as_ref().unwrap();
         if let Some(view) = self.view.as_mut()
@@ -408,7 +525,11 @@ impl State {
         }
         if inspect && self.write && self.viewer.as_ref().is_some_and(|v| v.guided) {
             req["guidedControls"] = json!(true);
+            if input.is_none() && seq != 0 && self.control_start > 0 {
+                req["controlStart"] = json!(self.control_start);
+            }
         }
+        let acted = input.is_some();
         if let Some(events) = input {
             req["input"] = json!(events)
         }
@@ -439,6 +560,20 @@ impl State {
         self.control_busy = frame.control_busy;
         if self.seat_requested && self.write && frame.control_busy {
             self.retired = true;
+        }
+        let writable = self.write && frame.control && !self.retired;
+        let changed = self.runtime.observe(&frame, inspect, writable);
+        if let Some(s) = self.subscription.as_mut() {
+            s.observe(&frame, inspect, writable, changed);
+        }
+        if let Some(m) = self.monitor.as_mut() {
+            let d = &self.client.decoder;
+            m.frame(
+                frame.seq,
+                (d.width, d.height),
+                &d.rgb,
+                acted && frame.input_ok == Some(true),
+            );
         }
         self.last_capture = Instant::now();
         Ok(frame)
@@ -501,6 +636,11 @@ impl State {
         });
         let focus_epoch = f.focus_epoch;
         let focus_rect = f.focus_rect;
+        let browser_rect = f.browser_rect;
+        if writable && let Some(rect) = browser_rect {
+            result["browser_region"] = json!(rect);
+            result["browser_fill"] = json!(f.browser_fill);
+        }
         result["keyboard_guard"] = json!(if focus_rect.is_some() {
             "focus_rect"
         } else {
@@ -509,8 +649,10 @@ impl State {
         let controls = if writable
             && f.focus_epoch.is_some()
             && f.controls.as_array().is_some_and(|rows| {
-                rows.iter()
-                    .any(|row| row["actions"].as_array().is_some_and(|a| !a.is_empty()))
+                rows.iter().any(|row| {
+                    (row["web"] == true && row["role"] == "label")
+                        || row["actions"].as_array().is_some_and(|a| !a.is_empty())
+                })
             }) {
             result["controls"] = f.controls.clone();
             result["control_coordinates"] = json!("window_relative");
@@ -540,6 +682,10 @@ impl State {
             windows_apps,
             mac_apps,
             focus_rect,
+            browser_rect,
+            #[cfg(target_os = "linux")]
+            browser_png: (result["browser_fill"] == true && image)
+                .then(|| result["png_base64"].clone()),
             focus_epoch,
             blocked: None,
             token,
@@ -620,7 +766,10 @@ impl State {
             }
             Some("wait_change") => return self.wait(&q),
             Some("release") if q == json!({"op":"release"}) => {
+                self.runtime.invalidate();
                 self.baseline = None;
+                self.monitor = None;
+                self.subscription = None;
                 if self.viewer.is_some() {
                     self.client = Agent::default();
                 }
@@ -653,7 +802,8 @@ impl State {
             || (q["op"] == "hotkey" && q["key"] == "n" && !l.mac_apps)
             || (special
                 && q["app"].as_str().is_some_and(|a| {
-                    !(if l.mac_apps { MAC_APPS } else { WINDOWS_APPS }).contains(&a)
+                    !((if l.mac_apps { MAC_APPS } else { WINDOWS_APPS }).contains(&a)
+                        || l.windows_apps && a == "browser" && q["op"] == "focus_window")
                 }))
         {
             return Ok(fail("unsupported_input"));
@@ -663,7 +813,7 @@ impl State {
         }
         let control = guide::control(&q);
         if control && !guide::allowed(&l, &q) {
-            return Ok(fail("invalid_control"));
+            return Ok(guide::rejected_control(&l, &q));
         }
         let keyboard = guide::keyboard(&q);
         let input = match events(q, d.width as u64, d.height as u64) {
@@ -706,6 +856,26 @@ impl State {
                 return Ok(fail("screen_changed"));
             }
         }
+        if self.runtime.running.is_some()
+            && self
+                .runtime
+                .deadline
+                .is_some_and(|end| Instant::now() >= end)
+        {
+            return Ok(fail("queue_expired"));
+        }
+        if self.runtime.running.is_some()
+            && let Some(e) = self.observer_error()
+        {
+            return Ok(fail(e));
+        }
+        if self.runtime.cancelled() {
+            return Ok(fail("cancelled"));
+        }
+        if self.runtime.running.is_some() && self.monitor.as_mut().is_some_and(|m| m.interrupted())
+        {
+            return Ok(fail("inspect_alert"));
+        }
         match self.capture(Some(input), false) {
             Ok(f) if f.input_ok == Some(true) => {
                 Ok(json!({"ok":true,"dispatched":true,"seq":f.seq}))
@@ -721,6 +891,47 @@ impl State {
         }
     }
     pub fn command(&mut self, q: Value) -> Value {
+        let input = matches!(q["op"].as_str(), Some("act" | "flow" | "fill_field"))
+            || q.get("frame").is_some();
+        let steps = (q["op"] == "flow")
+            .then(|| q["steps"].as_array().map(Vec::len))
+            .flatten();
+        let mut out = self.execute_command(q);
+        if input {
+            failure::describe(&mut out, steps);
+        }
+        out
+    }
+    fn execute_command(&mut self, q: Value) -> Value {
+        if matches!(
+            q["op"].as_str(),
+            Some("runtime_state" | "queue_start" | "queue_push" | "queue_finish" | "queue_cancel")
+        ) {
+            return self.queue_command(&q);
+        }
+        if self.runtime.queue.is_some()
+            && !matches!(
+                q["op"].as_str(),
+                Some("sample" | "subscribe" | "unsubscribe")
+            )
+        {
+            self.runtime.abort("foreground_command");
+            if !matches!(q["op"].as_str(), Some("look" | "handoff" | "release")) {
+                return fail("queue_interrupted");
+            }
+        }
+        if matches!(
+            q["op"].as_str(),
+            Some("subscribe" | "sample" | "unsubscribe")
+        ) {
+            return self.stream_command(&q);
+        }
+        if q["op"] == "flow" {
+            return self.flow(q);
+        }
+        if q["op"] == "act" && q.get("expect").is_some() {
+            return self.act_with_receipt(q);
+        }
         let mut reply = self.dispatch(q).unwrap_or_else(|e| {
             if e == "connection_lost" && self.viewer.is_some() {
                 self.disconnected();
@@ -758,6 +969,14 @@ impl State {
             };
             reply["control_status"] = json!(status);
             reply["control_hint"] = json!(hint);
+        }
+        if reply["dispatched"] == true || reply["outcome_unknown"] == true {
+            self.runtime.receipt = json!({"seq":self.runtime.seq,"dispatched":reply["dispatched"],"outcome_unknown":reply["outcome_unknown"]==true});
+        }
+        if reply["view"].is_string() {
+            reply["desktop_state"] = self.runtime.snapshot();
+            self.context.annotate(&mut reply);
+            context::outlines(&mut reply, &self.client.decoder);
         }
         reply
     }
@@ -851,8 +1070,45 @@ mod tests {
     }
 
     #[test]
+    fn control_pages_replace_the_view_and_reject_stale_responses() {
+        let mut seq = 0;
+        let host = Agent::local(move |q| {
+            assert!(q.get("input").is_none());
+            seq += 1;
+            let rgb = [0; 3];
+            let mut bytes = Vec::new();
+            let mut enc = png::Encoder::new(&mut bytes, 1, 1);
+            enc.set_color(png::ColorType::Rgb);
+            enc.write_header().unwrap().write_image_data(&rgb).unwrap();
+            Ok(
+                json!({"ok":true,"control":true,"focusEpoch":7,"desktop":true,
+                "window":{"title":"Test","xid":0,"rect":[0,0,1,1]},
+                "controls":[{"id":"c0","enabled":true,"actions":["invoke"],"partial":true,"web":true,"name":"X",
+                    "control_start":if seq==2 {5}else{0},"control_next":if seq==2 {10}else{5}}],
+                "video":{"seq":seq,"kind":"full","base":null,"size":[1,1],"sha256":crate::frame_digest(&rgb),"blocks":[[0,0,STANDARD.encode(bytes)]]}}),
+            )
+        });
+        let mut state = State::new(host, true);
+        let more = json!({"op":"look","more":true});
+        assert_eq!(state.command(more.clone())["error"], "no_more_controls");
+        let first = state.command(json!({"op":"look"}));
+        assert_eq!(first["controls_more"], true);
+        let second = state.command(more.clone());
+        assert_eq!(second["control_start"], 5);
+        assert_ne!(first["view"], second["view"]);
+        assert_eq!(state.command(more)["error"], "controls_changed");
+        assert!(state.view.is_none());
+        assert_eq!(state.command(json!({"op":"look"}))["ok"], true);
+    }
+
+    #[test]
     fn prefer_controls_and_never_replay_a_changed_or_missing_target() {
-        for (changed, write) in [(false, true), (true, true), (false, false)] {
+        for (changed, write, replaced) in [
+            (false, true, false),
+            (true, true, false),
+            (false, false, false),
+            (true, true, true),
+        ] {
             let mut seq = 0;
             let mut sent = false;
             let host = Agent::local(move |q| {
@@ -873,7 +1129,7 @@ mod tests {
                 Ok(
                     json!({"ok":true,"control":true,"focusEpoch":7,"inputOk":sent,"desktop":true,
                   "window":{"title":"test","xid":0,"rect":[0,0,1,1]},
-                  "controls":if sent {json!([])} else {json!([{"id":"c1","enabled":true,"actions":["invoke"],"name":if changed && seq>1 {"Cancel"}else{"Save"}}])},
+                  "controls":if sent {json!([])} else {json!([{"id":"c1","enabled":true,"actions":["invoke"],"name":if changed && !replaced && seq>1 {"Cancel"}else{"Save"},"web":replaced,"revision":if replaced && seq>1 {2}else{1}}])},
                   "video":{"seq":seq,"kind":"full","base":null,"size":[1,1],"sha256":crate::frame_digest(&rgb),"blocks":[[0,0,STANDARD.encode(bytes)]]}}),
                 )
             });
@@ -1004,6 +1260,37 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejected_plan_leaves_guide_usable_without_relogin() {
+        let mut desktop = Desktop::spawn(fixture(true, true, false), HEARTBEAT, IDLE).unwrap();
+        let before = desktop.command(json!({"op":"look"}));
+        let id = format!(
+            "guide-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let req = json!({"args":{"goal":"check"},"profile":{"request_id":id,"goal":"check","port":1,"model":"test",
+            "hybrid":{"anchor":"missing"},"expect":{"label_prefix":"Done"}}});
+        let report = task::attached(&mut desktop, req.clone());
+        assert_eq!(report["error"], "anchor_missing");
+        assert_eq!(report["requests"], 0);
+        assert_eq!(report["dispatched"], false);
+        assert_eq!(
+            task::attached(&mut desktop, req)["error"],
+            "duplicate_request"
+        );
+        let after = desktop.command(json!({"op":"look"}));
+        assert_eq!(after["writable"], true);
+        assert_ne!(before["view"], after["view"]);
+        let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".local/state/desktop-pilot/desktop-tasks");
+        std::fs::remove_file(dir.join(id)).unwrap();
+    }
+
     #[test]
     fn explain_control_and_refresh_without_new_login() {
         let mut client = fixture_grants(true, true, false, true);
@@ -1046,12 +1333,82 @@ mod tests {
             json!({"op":"toggle_ime"}),
         ] {
             q["frame"] = a.command(json!({"op":"observe"}))["frame"].clone();
-            assert_eq!(a.command(q), fail("unsupported_input"));
+            assert_eq!(a.command(q)["error"], "unsupported_input");
         }
         a.command(json!({"op":"release"}));
         assert_eq!(
             a.command(json!({"op":"wait_change"})),
             fail("observe_first")
+        );
+    }
+
+    #[test]
+    fn web_control_rechecks_target_while_background_animates() {
+        let mut state = fixture(true, true, false);
+        state.command(json!({"op":"look"}));
+        let mut f = state.capture(None, false).unwrap();
+        f.width = 640;
+        f.height = 480;
+        let mut view = state.view.take().unwrap();
+        f.browser_rect = Some([0, 0, 640, 480]);
+        view.browser_rect = f.browser_rect;
+        f.focus_epoch = Some(1);
+        view.focus_epoch = f.focus_epoch;
+        let q = json!({"op":"invoke","id":"c0"});
+        view.controls = json!([{"id":"c0","enabled":true,"actions":["invoke"],"web":true,"revision":3,"frame_rect":[300,200,80,30]}]);
+        f.controls = view.controls.clone();
+        let b = Baseline {
+            size: (640, 480),
+            rgb: vec![0; 640 * 480 * 3],
+            seq: 1,
+        };
+        let mut rgb = b.rgb.clone();
+        rgb[..640 * 30 * 3].fill(255);
+        assert!(guide::check(&view, &f, &b, &rgb, Some(&q)).is_ok());
+        assert!(guide::check(&view, &f, &b, &rgb, Some(&json!({"op":"key"}))).is_err());
+        rgb[(640 * 205 + 302) * 3..(640 * 205 + 325) * 3].fill(255);
+        assert!(guide::check(&view, &f, &b, &rgb, Some(&q)).is_err());
+        f.controls[0]["revision"] = json!(4);
+        assert_eq!(
+            guide::check(&view, &f, &b, &b.rgb, Some(&q)),
+            Err("stale_controls")
+        );
+        // Same native target, while unrelated siblings move or are replaced.
+        view.controls[0]["partial"] = json!(true);
+        view.controls[0]["binding"] = json!(7);
+        f.controls = view.controls.clone();
+        f.controls[0]["revision"] = json!(9);
+        f.controls[0]["control_next"] = json!(17);
+        f.controls
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"c1","name":"other"}));
+        assert!(guide::check(&view, &f, &b, &b.rgb, Some(&q)).is_ok());
+        assert!(guide::check(&view, &f, &b, &rgb, Some(&q)).is_err());
+        for (field, change) in [
+            ("binding", json!(8)),
+            ("frame_rect", json!([300, 201, 80, 30])),
+            ("enabled", json!(false)),
+            ("name", json!("replaced")),
+            ("actions", json!([])),
+            ("focused", json!(true)),
+            ("control_start", json!(1)),
+            ("id", json!("c2")),
+        ] {
+            let old = f.controls.clone();
+            f.controls[0][field] = change;
+            assert_eq!(
+                guide::check(&view, &f, &b, &b.rgb, Some(&q)),
+                Err("stale_controls"),
+                "{field}"
+            );
+            f.controls = old;
+        }
+        let duplicate = f.controls[0].clone();
+        f.controls.as_array_mut().unwrap().push(duplicate);
+        assert_eq!(
+            guide::check(&view, &f, &b, &b.rgb, Some(&q)),
+            Err("stale_controls")
         );
     }
 
@@ -1078,7 +1435,8 @@ mod tests {
         }
         assert!(guide::check(&view, &f, &b, &rgb, None).is_ok());
         assert!(guide::check(&view, &f, &b, &rgb, Some(&distant)).is_ok());
-        for q in [&nearby, &drag] {
+        let fill = json!({"kind":"fillField","x":480,"y":230});
+        for q in [&nearby, &drag, &fill] {
             assert_eq!(
                 guide::check(&view, &f, &b, &rgb, Some(q)),
                 Err("target_changed")
@@ -1107,6 +1465,28 @@ mod tests {
             guide::check(&view, &f, &b, &rgb, Some(&distant)),
             Err("screen_changed")
         );
+        view.browser_rect = Some([10, 10, 600, 440]);
+        f.browser_rect = view.browser_rect;
+        let click = json!({"op":"click","x":120,"y":200});
+        assert!(guide::check(&view, &f, &b, &rgb, Some(&click)).is_ok());
+        let hit = (200 * 640 + 120) * 3;
+        rgb[hit] = 127;
+        assert_eq!(
+            guide::check(&view, &f, &b, &rgb, Some(&click)),
+            Err("target_changed")
+        );
+        rgb[hit] = 0;
+        for q in [
+            json!({"op":"click","x":2,"y":200}),
+            json!({"op":"click","x":120,"y":200,"count":2}),
+        ] {
+            assert_eq!(
+                guide::check(&view, &f, &b, &rgb, Some(&q)),
+                Err("screen_changed")
+            );
+        }
+        view.browser_rect = None;
+        f.browser_rect = None;
         // Content changed in the field, or the target moved.
         rgb[(220 * 640 + 512) * 3] = 100;
         assert_eq!(
@@ -1157,7 +1537,8 @@ mod tests {
         state.heartbeat().unwrap();
         let sent = state.command(act(&shot));
         assert_eq!(sent["outcome_unknown"], true);
-        assert_eq!(state.command(act(&shot)), fail("stopped"));
+        assert_eq!(sent["failure"]["execution"], "unknown");
+        assert_eq!(state.command(act(&shot))["error"], "stopped");
     }
 
     #[test]
@@ -1193,14 +1574,98 @@ mod tests {
                 error == "outcome_unknown"
             );
             assert_eq!(
-                a.command(q),
-                fail(if error == "outcome_unknown" {
+                a.command(q)["failure"]["reason"],
+                if error == "outcome_unknown" {
                     "stopped"
                 } else {
                     "expired_frame"
-                })
+                }
             );
         }
+    }
+
+    #[test]
+    fn state_revision_tracks_semantics_and_resets_on_disconnect() {
+        let mut state = fixture(true, true, false);
+        let first = state.command(json!({"op":"look"}));
+        let mut frame = state.capture(None, false).unwrap();
+        assert_eq!(
+            first["desktop_state"]["revision"],
+            state.runtime.snapshot()["revision"]
+        );
+        let rev = state.runtime.snapshot()["revision"].as_u64().unwrap();
+        frame.focus_epoch = Some(200);
+        assert!(state.runtime.observe(&frame, false, true));
+        assert_eq!(state.runtime.snapshot()["revision"], rev + 1);
+        assert_eq!(state.runtime.snapshot()["controls_seq"], 0);
+        state.disconnected();
+        let snapshot = state.runtime.snapshot();
+        assert_eq!(snapshot["writable"], false);
+        assert_eq!(snapshot["seq"], 0);
+        assert_eq!(snapshot["revision"], rev + 2);
+    }
+
+    #[test]
+    fn passive_streams_have_no_tokens_and_respect_channels_and_reset() {
+        let mut s = fixture(false, true, false);
+        for streams in [
+            json!([]),
+            json!(["video", "keyframes"]),
+            json!(["state", "state"]),
+            json!(["act"]),
+        ] {
+            assert_eq!(
+                s.command(json!({"op":"subscribe","streams":streams}))["ok"],
+                false
+            );
+        }
+        assert_eq!(
+            s.command(json!({"op":"subscribe","streams":["events","state","controls"]}))["ok"],
+            true
+        );
+        let a = s.command(json!({"op":"sample"}));
+        assert_eq!(a["state"]["writable"], false, "{a}");
+        for k in ["view", "frame", "png_base64", "ocr"] {
+            assert!(a.get(k).is_none());
+        }
+        assert!(a["controls"].is_null());
+        assert_eq!(s.command(json!({"op":"sample"}))["ready"], false);
+        assert_eq!(
+            s.command(json!({"op":"subscribe","streams":["video"],"max_fps":15}))["ok"],
+            true
+        );
+        let image = s.command(json!({"op":"sample"}));
+        assert_eq!(image["image"]["kind"], "full");
+        assert!(image.get("state").is_none());
+        thread::sleep(Duration::from_millis(75));
+        let same = s.command(json!({"op":"sample"}));
+        assert_eq!(same["image"]["base"], image["seq"]);
+        assert_eq!(same["image"]["kind"], "same");
+        thread::sleep(Duration::from_millis(75));
+        assert_eq!(
+            s.command(json!({"op":"sample","reset":true}))["image"]["kind"],
+            "full"
+        );
+        assert_eq!(s.command(json!({"op":"unsubscribe"}))["ok"], true);
+        assert_eq!(s.command(json!({"op":"sample"}))["error"], "not_subscribed");
+    }
+
+    #[test]
+    fn worker_exposes_changes_without_an_input_grant() {
+        let mut desktop = Desktop::spawn(
+            fixture(false, true, true),
+            Duration::from_millis(20),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let first = desktop.command(json!({"op":"look"}));
+        assert_eq!(first["writable"], false);
+        thread::sleep(Duration::from_millis(75));
+        let next = desktop.command(json!({"op":"look"}));
+        assert_eq!(next["recent_events"][0]["kind"], "large_redraw");
+        assert!(next["recent_events"][0]["seq"].as_u64().unwrap() < next["seq"].as_u64().unwrap());
+        assert_eq!(next["writable"], false);
+        assert!(next.get("verified").is_none());
     }
 
     #[test]
@@ -1209,8 +1674,8 @@ mod tests {
         let shot = state.command(json!({"op":"observe"}));
         state.heartbeat().unwrap();
         assert_eq!(
-            state.command(json!({"op":"key","frame":shot["frame"],"key":"enter"})),
-            fail("expired_frame")
+            state.command(json!({"op":"key","frame":shot["frame"],"key":"enter"}))["failure"]["reason"],
+            "expired_frame"
         );
         assert_eq!(
             state.command(json!({"op":"wait_change"}))["changed_pixels"],

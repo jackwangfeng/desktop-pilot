@@ -44,6 +44,9 @@ enum PilotError: String, Error {
   private let entireDesktop: Bool
   private let remoteControl: Bool
   private var lastCursor: NSArray?
+  private var guidedWeb: AXTarget.WebSession?
+  private var webIdentity: AXTarget.WebSession.Identity?
+  private var webRevision: UInt64 = 0
   private var guidedWindow: LiveSession?
   private var requiredFocus: MacDesktopFocus?
   private var appFocus: MacDesktopFocus?
@@ -168,6 +171,8 @@ enum PilotError: String, Error {
     lastCursor = nil
     guidedWindow?.stop()
     guidedWindow = nil
+    guidedWeb = nil
+    webIdentity = nil
     previous = nil
     target.releaseInput()
   }
@@ -275,10 +280,10 @@ enum PilotError: String, Error {
   // window only. The regular window session checks pixels, identity and AX.
   private func inspectForeground(_ focus: MacDesktopFocus, screen: DesktopTarget) async -> Object? {
     guard let box = focus.bounds, screen.sharedBounds.contains(box),
-      box.width > 0, box.height > 0, box.width <= 1600, box.height <= 1200,
+      box.width > 0, box.height > 0, focus.browser || (box.width <= 1600 && box.height <= 1200),
       let windows = try? DesktopWindows.visible() else { return nil }
     let matches = windows.filter { row in
-      guard row["pid"] as? Int32 == focus.pid, row["fits"] as? Bool == true,
+      guard row["pid"] as? Int32 == focus.pid, focus.browser || row["fits"] as? Bool == true,
         let r = row["rect"] as? [Int], r.count == 4 else { return false }
       return CGRect(x:r[0],y:r[1],width:r[2],height:r[3]) == box.integral
     }
@@ -286,6 +291,21 @@ enum PilotError: String, Error {
       let title = row["title"] as? String, !title.isEmpty,
       let ax = try? AXTarget(pid:focus.pid,windowID:id,title:title), ax.ownsFocus(focus)
     else { return nil }
+    if focus.browser {
+      guard let web = try? AXTarget.WebSession(ax,write:true,guided:true),
+        var tree = try? web.command(["op":"observe"]), !stopped, focus.matches(MacDesktopFocus())
+        else { return nil }
+      guard let identity = web.identity else { return nil }
+      if identity != webIdentity {
+        webIdentity = identity
+        webRevision &+= 1
+      }
+      tree["revision"] = webRevision
+      tree["web"] = true
+      tree["controls_only"] = true
+      guidedWeb = web
+      return tree
+    }
     let child = LiveSession(ax,write:true)
     child.sharedBounds = screen.sharedBounds
     child.requiredFocus = focus
@@ -339,11 +359,24 @@ enum PilotError: String, Error {
               }
             }
             if kind == "control" {
-              guard guided, events.count == 1, let child = guidedWindow,
+              guard guided, events.count == 1,
                 appFocus?.matches(MacDesktopFocus()) == true,
                 let op = event["op"] as? String, ["invoke","set_text"].contains(op)
               else { appError = "focus_changed"; throw PilotError.stale_image }
-              let result = await child.dispatch(event)
+              let result: Object
+              if let web = guidedWeb {
+                var command: Object = ["op":op]
+                command["frame"] = event["frame"]
+                command["id"] = event["id"]
+                if op == "set_text" { command["value"] = event["value"] }
+                do { result = try web.command(command) }
+                catch AXTarget.Failure.stale_controls, AXTarget.Failure.window_changed {
+                  appError = "stale_controls"
+                  throw PilotError.stale_image
+                }
+              } else if let child = guidedWindow {
+                result = await child.dispatch(event)
+              } else { throw PilotError.stale_image }
               guard result["ok"] as? Bool == true else {
                 if let error = result["error"] as? String,
                   ["stale_image","stale_controls","unstable_window","focus_changed"].contains(error) {
@@ -373,6 +406,7 @@ enum PilotError: String, Error {
     }
     guidedWindow?.stop()
     guidedWindow = nil
+    guidedWeb = nil
     // The next inspection creates a new AXTarget, so the previous editor's
     // settle deadline won't carry over to its first capture.
     if editedField {
@@ -423,6 +457,10 @@ enum PilotError: String, Error {
             appFocus = current
             if let rect = current.rect(screen.sharedBounds, image.width, image.height) {
               reply["macApp"] = current.name
+              if current.browser {
+                reply["browserRect"] = rect
+                reply["focusEpoch"] = focusEpoch
+              }
               if guided, let tree = await inspectForeground(current, screen:screen) {
                 reply["guidedWindow"] = tree
                 reply["focusEpoch"] = focusEpoch

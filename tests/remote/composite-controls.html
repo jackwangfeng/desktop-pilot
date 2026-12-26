@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>DP composite controls fixture</title>
+<style>
+body {font:22px system-ui; margin:30px}
+div {padding:8px;margin:8px;border:1px solid #888; width:380px}
+</style>
+<div onclick="this.textContent='Approved'">Review</div>
+<div onclick="this.textContent='Expanded'"><span role="group"><span>Expand</span></span></div>
+<div onclick="this.textContent='Opened'"><img width="20" height="20" alt="Open icon" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Ccircle cx='10' cy='10' r='8'/%3E%3C/svg%3E"></div>
+<div onclick="this.textContent='Unexpected'"><span>First</span><br><span>Second</span></div>
+<div onclick="this.textContent='Unexpected'">Outer<button>Inner</button></div>
+<div>Static</div>
+<div onclick="this.textContent='Unexpected'">With field<input type="password"></div>
+<div onclick="this.textContent='Unexpected'" aria-disabled="true">Disabled</div>
+<input type="number" aria-label="Quantity">

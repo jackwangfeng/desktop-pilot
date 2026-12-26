@@ -427,7 +427,34 @@ import ScreenCaptureKit
     try snapshot(document:nil, toolbarOnly:toolbarOnly, named:name)
   }
 
-  private func snapshot(document: AXUIElement?, pinned: CGRect? = nil, toolbarOnly: Bool = false, named: String? = nil) throws -> Object {
+  // An associated static label is useful for editors without a title or
+  // placeholder. Never follow an association to an editor or another window.
+  private func webLabel(_ node: AXUIElement) -> String? {
+    guard let raw = Self.read(node,"AXTitleUIElement"), CFGetTypeID(raw) == AXUIElementGetTypeID()
+      else { return nil }
+    let label = raw as! AXUIElement
+    var owner: pid_t = 0
+    guard AXUIElementGetPid(label, &owner) == .success, owner == pid,
+      let (role,window) = Self.publicIdentity(label), role == "AXStaticText",
+      let window, CFEqual(window,root) else { return nil }
+    return Self.read(label,"AXTitle") as? String ?? Self.read(label,"AXValue") as? String
+  }
+
+  private func hit(_ node: AXUIElement, in frame: CGRect) -> Bool {
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(frame.midX),
+      Float(frame.midY), &hit) == .success else { return false }
+    for _ in 0..<64 {
+      guard let current = hit, Self.publicIdentity(current) != nil else { return false }
+      if CFEqual(node,current) { return true }
+      guard let parent = Self.read(current,"AXParent"), CFGetTypeID(parent) == AXUIElementGetTypeID()
+        else { return false }
+      hit = (parent as! AXUIElement)
+    }
+    return false
+  }
+
+  private func snapshot(document: AXUIElement?, guidedWeb: Bool = false, pinned: CGRect? = nil, toolbarOnly: Bool = false, named: String? = nil) throws -> Object {
     if pinnedSubtitle != nil && !toolbarOnly { throw Failure.invalid_action }
     let box = try pinned ?? bounds()
     observedChildren = nil
@@ -435,13 +462,15 @@ import ScreenCaptureKit
     var rows: [Object] = []
     var hasAction = false
     var pending: [(AXUIElement, String?, Int, Int)] = [(document ?? root, nil, 0, 0)]
+    let viewport = guidedWeb ? document.flatMap { Self.rect($0) }?.intersection(box) : nil
+    let deadline = ContinuousClock.now.advanced(by:.milliseconds(1800))
     let limit = document == nil ? 512 : 4096
     var visited = 0
     var seen: [CFHashCode: [AXUIElement]] = [:]
     let old = Dictionary(grouping: items, by: { CFHash($0.value.node) })
     while let (node, parent, index, depth) = pending.popLast() {
       visited += 1
-      guard visited <= limit, depth <= (document == nil ? 24 : 64) else { throw Failure.tree_limit }
+      guard !guidedWeb || ContinuousClock.now < deadline, visited <= limit, depth <= (document == nil ? 24 : 64) else { throw Failure.tree_limit }
       var owner: pid_t = 0
       guard AXUIElementGetPid(node, &owner) == .success, owner == pid,
         let (kind,ownerWindow) = Self.publicIdentity(node)
@@ -466,10 +495,13 @@ import ScreenCaptureKit
       case "AXCheckBox": role = "check-box"
       case "AXRadioButton": role = "radio-button"
       case "AXLink": role = "link"
+      case "AXPopUpButton" where guidedWeb, "AXComboBox" where guidedWeb: role = "combo-box"
+      case "AXMenuItem" where guidedWeb: role = "menu-item"
+      case "AXTab" where guidedWeb: role = "tab-item"
       default: role = String(kind.prefix(128))
       }
       // Descendants of a web editor may contain its value as AXStaticText.
-      let skip = document != nil && (kind == "AXTextField" || kind == "AXTextArea" || (kind == "AXWebArea" && depth > 0))
+      let skip = document != nil && (kind == "AXTextField" || kind == "AXTextArea" || kind == "AXComboBox" || (kind == "AXWebArea" && depth > 0))
       var children = skip ? [] : try Self.children(node, budget: limit - visited - pending.count)
       // Explicit toolbar namespace. Never fall back to a matching name in
       // the document, sidebar, or another toolbar. Re-resolve on each walk.
@@ -489,15 +521,26 @@ import ScreenCaptureKit
       for (childIndex, child) in children.enumerated().reversed() {
         pending.append((child, id, childIndex, depth + 1))
       }
+      if guidedWeb && !["AXTextField","AXTextArea","AXButton","AXCheckBox","AXRadioButton",
+          "AXLink","AXComboBox","AXPopUpButton","AXMenuItem","AXTab"].contains(kind) { continue }
       let fields = Self.metadataFields(node, includeValue: kind == "AXStaticText" || role == "radio-button" || role == "check-box")
       let frame = parent == nil && document == nil ? box : Self.rect(fields["AXPosition"], fields["AXSize"])
       let enabled = self.enabled(node,kind,fields)
       let keys = kind == "AXStaticText"
         ? ["AXValue", "AXTitle", "AXDescription"]
         : ["AXTitle", "AXDescription", "AXPlaceholderValue"]
-      let name = keys.lazy.compactMap { key in
+      var name = keys.lazy.compactMap { key in
         fields[key] as? String
       }.first { !$0.isEmpty } ?? editorID(node,kind) ?? ""
+      if guidedWeb {
+        if (role == "text" || role == "text-area") && name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+          name = webLabel(node) ?? ""
+        }
+        guard !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+          let frame, frame.width > 0, frame.height > 0, viewport?.contains(frame) == true,
+          let window = ownerWindow, CFEqual(window,root), hit(node,in:frame) else { continue }
+        guard rows.count < 256, ContinuousClock.now < deadline else { throw Failure.tree_limit }
+      }
       var actions: [String] = []
       // A synchronous name query still observes every row twice, including
       // all duplicate labels. Keep one readiness witness as well.
@@ -510,9 +553,11 @@ import ScreenCaptureKit
           if AXUIElementIsAttributeSettable(node, "AXValue" as CFString, &writable) == .success
             && writable.boolValue
           {
-            actions = document == nil ? ["set_text"] : ["set_text","insert_text","replace_text","replace_input"]
+            actions = document == nil || guidedWeb ? ["set_text"] : ["set_text","insert_text","replace_text","replace_input"]
           }
-        case "AXButton", "AXCheckBox", "AXRadioButton", "AXLink":
+        case "AXButton", "AXCheckBox", "AXRadioButton", "AXLink",
+          "AXPopUpButton" where guidedWeb, "AXComboBox" where guidedWeb,
+          "AXMenuItem" where guidedWeb, "AXTab" where guidedWeb:
           var names: CFArray?
           if AXUIElementCopyActionNames(node, &names) == .success
             && (names as? [String])?.contains("AXPress") == true
@@ -532,7 +577,7 @@ import ScreenCaptureKit
         "role": role, "actions": actions, "enabled": enabled,
         "focused": fields["AXFocused"] as? Bool == true, "checked": checked,
         "ax_role": String(kind.prefix(128)), "container": !children.isEmpty,
-        "parent": parent as Any? ?? NSNull(), "index": index, "depth": depth,
+        "parent": (guidedWeb ? nil : parent) as Any? ?? NSNull(), "index": index, "depth": depth,
       ]
       next[id] = Item(node: node, data: row)
       rows.append(row)
@@ -882,7 +927,7 @@ import ScreenCaptureKit
   }
 }
 
-// Local-only Chrome session. No DevTools port, clipboard or global key events.
+// Document-bound AX session. No DevTools port, clipboard or global key events.
 extension AXTarget {
   @MainActor final class WebSession {
     private let target: AXTarget
@@ -892,8 +937,17 @@ extension AXTarget {
     private var frame: (String, ContinuousClock.Instant)?
     private var stopped = false
 
-    init(_ target: AXTarget, write: Bool) throws {
-      guard NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier == "com.google.Chrome"
+    // Never send the URL, AX references or native identifiers to a viewer.
+    struct Identity: Equatable {
+      let address: String
+      let elements: [AXUIElement]
+    }
+    private(set) var identity: Identity?
+    private let guided: Bool
+    init(_ target: AXTarget, write: Bool, guided: Bool = false) throws {
+      self.guided = guided
+      guard let bundle = NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier,
+        guided ? MacDesktopFocus.browsers.contains(bundle) : bundle == "com.google.Chrome"
         else { throw Failure.invalid_action }
       self.target = target
       writable = write
@@ -919,7 +973,15 @@ extension AXTarget {
       }
       try check()
       if op == "observe", req.count == 1 {
-        var r = try target.snapshot(document: document)
+        var r = try target.snapshot(document: document, guidedWeb:guided)
+        if guided, let rows = r["controls"] as? [Object] {
+          let nodes = try rows.map { row -> AXUIElement in
+            guard let key = row["id"] as? String, let node = target.items[key]?.node
+              else { throw Failure.stale_controls }
+            return node
+          }
+          identity = Identity(address:url, elements:[document] + nodes)
+        }
         try check()
         let token = UUID().uuidString
         if writable { frame = (token,.now) }
@@ -937,7 +999,7 @@ extension AXTarget {
         (op == "invoke" && req.count == 3) || (["set_text","insert_text"].contains(op) && req.count == 4) ||
         (["replace_text","replace_input"].contains(op) && req.count == 5)
       else { throw Failure.invalid_action }
-      _ = try target.snapshot(document: document)
+      _ = try target.snapshot(document: document, guidedWeb:guided)
       guard let item = target.items[id], CFEqual(before.node,item.node),
         NSDictionary(dictionary:before.data).isEqual(to:item.data)
       else { throw Failure.stale_controls }

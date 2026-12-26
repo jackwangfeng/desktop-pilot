@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import warnings
-from guide_session import GuideSession, TEXT, emit
+from guide_session import GuideSession, TEXT, emit, input_failure
 from pathlib import Path
 
 
@@ -68,7 +68,11 @@ def session(cli, argv):
     parser.add_argument("--via", help="Trusted SSH alias for a private IPv4 target (Unix)")
     parser.add_argument("--write", action="store_true", help="Allow host-authorized input")
     parser.add_argument("--guide", action="store_true", help="Show simple commands and automatically check and capture each action")
+    parser.add_argument("--background", action="store_true", help="Keep the guide alive after password stdin closes")
+    parser.add_argument("--background-worker", action="store_true", help=argparse.SUPPRESS)
     opts = parser.parse_args(argv)
+    if opts.background or opts.background_worker:
+        opts.guide = True
     if not re.fullmatch("[0-9a-fA-F]{64}", opts.pin):
         raise ValueError("Expected a verified 64-hex --pin. Do not use the 16-digit safety code.")
     usage = subprocess.check_output([cli, "--help"], stdin=subprocess.DEVNULL, timeout=10)
@@ -85,6 +89,9 @@ def session(cli, argv):
     if opts.write:
         cmd.append("--write")
     cmd.append("session")
+    if opts.background:
+        from guide_session import launch
+        return launch(opts.address, opts.pin, read_password(), opts.via, opts.write)
     with GuideSession(opts) as bus:
         if bus.reused is not None:
             return emit(bus.reused)
@@ -93,6 +100,20 @@ def session(cli, argv):
 
 def run_session(cmd, opts, bus):
     password = read_password(bus.listener is not None)
+    if opts.background_worker and not bus.listener:
+        raise ValueError("No session manager available")
+    if bus.listener and not opts.background_worker and not sys.stdin.isatty() and sys.platform.startswith("linux"):
+        # A password-only pipe with EOF has no future interactive commands.
+        # Leave explicit command streams untouched, including piped quit.
+        import select
+        poll = select.poll()
+        poll.register(sys.stdin, select.POLLIN)
+        events = poll.poll(0)
+        if events and events[0][1] == select.POLLHUP:
+            from guide_session import launch
+            bus.__exit__(None, None, None)
+            bus.listener = None
+            return launch(opts.address, opts.pin, password, opts.via, opts.write)
     with tempfile.TemporaryDirectory(prefix="desktop-pilot-") as folder:
         with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
             try:
@@ -226,6 +247,10 @@ def guided_lines(bus=None):
         return
     import select
     import termios
+    if bus and bus.background:
+        while select.select([bus.listener], [], [], 900)[0]:
+            yield bus.receive()
+        return
 
     fd = sys.stdin.fileno()
     tty = sys.stdin.isatty()
@@ -296,8 +321,12 @@ def guided_lines(bus=None):
 
 
 def receipt(shot):
-    if shot.get("outcome_unknown"):
+    if shot.get("failure"):
+        state = shot["failure"]["execution"]
+    elif shot.get("outcome_unknown"):
         state = "unknown"
+    elif shot.get("verified") is True:
+        state = "verified"
     elif shot.get("dispatched") is True:
         state = "sent"
     elif shot.get("dispatched") is False:
@@ -305,10 +334,13 @@ def receipt(shot):
     else:
         state = "observed" if shot.get("ok") else "failed"
     message = {
+        "partial": "部分动作已发送。检查 completed 和 actions，禁止整批重放。",
         "sent": "输入已发送。用界面或回执核验结果，不要重复提交。",
         "not_sent": "本次输入未发送。无需等待，请按 next 处理。",
         "unknown": "执行结果未知。先核验界面，禁止重发。",
     }.get(state)
+    if not shot.get("failure") and (state == "unknown" or shot.get("error") in ("view_mismatch", "invalid_control")):
+        shot = input_failure(shot, "outcome_unknown" if state == "unknown" else shot["error"])
     return {"execution": state, **({"message": message} if message else {}), **shot}
 
 
@@ -351,11 +383,17 @@ def guide(child, folder, lines, bus):
     """Translate short commands. Native CLI and MCP own all action checks."""
     command = {"op": "look"}
     last = None
+    sample_path = None
     while True:
         try:
             shot = request(child, command)
+            if command.get("more") and shot.get("error") in ("controls_changed", "no_more_controls"):
+                reason = shot["error"]
+                shot = request(child, {"op": "look"})
+                shot.update(ok=False, error=reason, dispatched=False,
+                            next="Continuation expired. Rechecked the first page. Only use this fresh view.")
         except (ValueError, OSError):
-            if command["op"] != "act":
+            if command["op"] not in ("act", "fill_field", "flow"):
                 raise
             shot = {"ok": False, "outcome_unknown": True}
         data = shot.pop("png_base64", None)
@@ -414,11 +452,38 @@ def guide(child, folder, lines, bus):
             shot["controls"] = controls
         if shot.get("dispatched") is False or shot.get("window_matched") is False:
             hint = (previous_hint or "Not sent. Review the updated target and permissions first.") + " " + hint
+        if any(c.get("web") is True for c in controls):
+            hint = ("Web controls available. Use the current ID only for a unique matching name and advertised action. "
+                    "set_text requires an empty, non-password field. Stop on stale or ambiguous targets. " + hint)
+        elif shot.get("browser_fill") and bus.listener:
+            hint = "Browser field: use desktop-pilot session fill LABEL with literal stdin. Require verified=true. Never use guessed coordinates or blind typing. " + hint
+        if shot.get("foreground_app") in ("browser", "safari") and bus.listener:
+            if shot.get("browser_region"):
+                hint += " Browser detected. Use desktop-pilot session find LABEL for local OCR without clicking. For one click use --target-text LABEL. Use --browser without guessing --region."
+            else:
+                hint += " Browser detected. For a scoped goal use desktop-pilot-task --session " + bus.name + " --auto --browser --region X Y W H --expect-screen NEW_TEXT --request-id UNIQUE_ID --write. Never use a tab title as --anchor."
         if bus.listener:
+            if controls:
+                hint = ("Plan visible controls together. Pipe JSON with view, steps and optional expect to desktop-pilot session flow. "
+                        "Use 1-8 distinct IDs with invoke or set_text. Check completed and verified. " + hint)
+            if command["op"] == "flow" and not shot.get("ok"):
+                hint = "Stopped. Check completed actions. Never replay the flow. " + hint
             hint += (f" Reuse: desktop-pilot session look --id {bus.name}. "
                      "For Windows paths use session type VIEW with literal stdin. Never kill a session number.")
+        if shot.get("controls_partial"):
+            hint = "Partial controls. Do not infer uniqueness or absence. Inspect the current image. " + hint
+        if shot.get("controls_more"):
+            hint = "Use desktop-pilot session look --more until the target is found or controls_more stops. Plain look and --region restart paging. Only the latest IDs and view are valid. " + hint
+        if shot.get("image_region"):
+            hint = "Cropped image. Add image_region x,y to local pixels before targeting. " + hint
+        if shot.get("dispatched") and shot.get("verified") is False:
+            hint = "Action sent without a verified receipt. Inspect before continuing. Never replay. " + hint
+        if shot.get("page_next"):
+            hint = shot["page_next"]
         shot.update(image_path=str(last), next=hint)
-        current = {k: v for k, v in shot.items() if k not in ("error", "dispatched", "reconnected")}
+        current = {k: v for k, v in shot.items() if k not in ("failure", "actions", "completed", "control_changes", "error", "dispatched", "reconnected", "verified", "outcome_unknown", "text_match", "page_state", "page_states", "page_next")}
+        if shot.get("failure") and previous_hint:
+            shot["next"] = previous_hint
         current["ok"] = True
         while True:
             bus.reply(receipt(shot))
@@ -440,10 +505,78 @@ def guide(child, folder, lines, bus):
                                 writable=current.get("writable"), control_status=current.get("control_status"))
                     continue
                 op = raw["op"]
-                if op == "status":
-                    shot = dict(ok=True, last_observation=True, **{k: current[k] for k in
-                        ("view", "writable", "control_status", "foreground_app") if k in current})
+                if op in ("runtime_state","queue_start","queue_push","queue_finish","queue_cancel"):
+                    shot=request(child,raw)
+                    if op=="queue_start" and shot.get("ok"):
+                        current=dict(ok=False,error="queue_active_or_view_expired",next="Check runtime_state. Use look after queue termination.")
                     continue
+                if op in ("subscribe", "sample", "peek", "unsubscribe"):
+                    inline = raw.pop("inline", False)
+                    shot = request(child, raw)
+                    if sample_path and (op not in ("sample","peek") or shot.get("ready")):
+                        sample_path.unlink(missing_ok=True)
+                        sample_path = None
+                    if not inline and shot.get("png_base64"):
+                        with tempfile.NamedTemporaryFile(dir=folder, suffix=".png", delete=False) as image:
+                            image.write(base64.b64decode(shot.pop("png_base64"), validate=True))
+                            sample_path = Path(image.name)
+                        shot["image_path"] = str(sample_path)
+                    continue
+                if op in ("act", "flow"):
+                    command = raw
+                    break
+                if op == "fill":
+                    command = dict(op="fill_field", label=raw.get("label"), value=raw.get("value"), view=raw.get("view"))
+                    break
+                if op == "page":
+                    command = dict(op="page_state")
+                    if "region" in raw:
+                        command["region"] = raw["region"]
+                    break
+                if op == "find":
+                    command = dict(op="find_text", text=raw.get("text"))
+                    break
+                if op == "task":
+                    if not current.get("writable") and current.get("error") != "refresh_required":
+                        shot = dict(ok=False, error="read_only", dispatched=False,
+                                    next="Use session look and check control_status.")
+                        continue
+                    try:
+                        if "profile" in raw:
+                            shot = request(child, dict(op="guide_task", profile=raw["profile"], args=raw.get("args")))
+                        else:
+                            args = raw.get("args")
+                            if not isinstance(args, dict) or set(args) - {"goal","request_id"}:
+                                shot = dict(ok=False, dispatched=False, error="invalid_goal")
+                                continue
+                            shot = request(child, dict(op="run_goal", **args))
+                    except (OSError, ValueError):
+                        bus.reply(dict(ok=False, execution="unknown", outcome_unknown=True,
+                                       next="Check the desktop. Never replay this task."))
+                        return 1
+                    shot["execution"] = ("needs_user" if shot.get("status")=="needs_user"
+                                         else "unknown" if shot.get("error")=="outcome_unknown"
+                                         else "verified" if shot.get("verified")
+                                         else "sent" if shot.get("actions") else "not_sent")
+                    shot["session_next"] = "Use desktop-pilot session look before manual input. Do not reconnect."
+                    # All manual views predate this task. Invalidate even on a failed attempt.
+                    current = dict(ok=False, error="refresh_required", writable=False,
+                                   next="Refresh with desktop-pilot session look")
+                    continue
+                if op == "status":
+                    shot = dict(ok=current.get("ok",False), last_observation=True, runtime_protocol=1, stream_protocol=1, act_protocol=1, flow_protocol=1, fill_protocol=1, page_protocol=int(sys.platform.startswith("linux")), goal_protocol=int(sys.platform.startswith("linux")), **{k: current[k] for k in
+                        ("view", "writable", "control_status", "foreground_app", "browser_fill", "error") if k in current})
+                    continue
+                if op == "look" and "region" in raw:
+                    command = dict(op="look", region=raw["region"])
+                    break
+                if op == "look" and raw.get("more") is True:
+                    if not current.get("controls_more"):
+                        shot = dict(current, ok=False, error="no_more_controls", dispatched=False,
+                                    next="No further controls available. Use look to start again.")
+                        continue
+                    command = dict(op="look", more=True)
+                    break
                 if op in ("quit", "look"):
                     line = op
                 else:
@@ -489,14 +622,17 @@ def guide(child, folder, lines, bus):
                 if line.startswith("wait_window "):
                     line = f"{view} {line}"
                 args = action(line, view)
-                if args["op"] in ("invoke", "set_text") and not any(
-                        row.get("id") == args["id"] and row.get("enabled") and args["op"] in row.get("actions", [])
-                        for row in controls):
-                    raise ValueError("invalid_control")
+                if args["op"] in ("invoke", "set_text"):
+                    hits = [row for row in controls if row.get("id") == args["id"]]
+                    if len(hits) != 1 or not hits[0].get("enabled") or args["op"] not in hits[0].get("actions", []):
+                        reason = ("control_not_in_view" if not hits else "invalid_control" if len(hits) != 1
+                                  else "control_disabled" if hits[0].get("enabled") is False else "action_unavailable")
+                        shot = input_failure(dict(current, ok=False, error="invalid_control", dispatched=False), reason)
+                        continue
                 if args["op"] in ("open_app", "focus_window", "wait_window", "win_r", "type_and_enter"):
                     if not apps or (args["op"] == "win_r" and "terminal" in apps):
                         raise ValueError("unsupported_input")
-                    if "app" in args and args["app"] not in apps:
+                    if "app" in args and args["app"] not in apps and not (args["op"]=="focus_window" and args["app"]=="browser" and "powershell" in apps):
                         raise ValueError("invalid_app")
                 if args["op"] == "wait_window":
                     command = args

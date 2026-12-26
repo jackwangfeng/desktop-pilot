@@ -263,6 +263,7 @@ struct Login {
     target: String,
     pin: String,
 }
+#[derive(Clone)]
 pub(super) struct Viewer {
     pub(super) seats: bool,
     pub(super) guided: bool,

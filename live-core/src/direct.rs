@@ -237,20 +237,40 @@ pub(crate) fn sanitize(reply: &Value) -> io::Result<Value> {
             && let Some(epoch) = reply["focusEpoch"].as_u64()
         {
             msg["focusEpoch"] = json!(epoch);
-            if let Ok([x, y, w, h]) = serde_json::from_value::<[u32; 4]>(reply["focusRect"].clone())
-                && w > 0
-                && h > 0
-                && u64::from(x) + u64::from(w) <= video["size"][0].as_u64().unwrap_or(0)
-                && u64::from(y) + u64::from(h) <= video["size"][1].as_u64().unwrap_or(0)
-            {
-                msg["focusRect"] = json!([x, y, w, h]);
+            for key in ["focusRect", "browserRect"] {
+                if key == "browserRect"
+                    && reply["windowsApp"] != "browser"
+                    && !(reply["windowsApp"].is_null()
+                        && matches!(reply["macApp"].as_str(), Some("safari" | "browser")))
+                {
+                    continue;
+                }
+                if let Ok([x, y, w, h]) = serde_json::from_value::<[u32; 4]>(reply[key].clone())
+                    && w > 0
+                    && h > 0
+                    && u64::from(x) + u64::from(w) <= video["size"][0].as_u64().unwrap_or(0)
+                    && u64::from(y) + u64::from(h) <= video["size"][1].as_u64().unwrap_or(0)
+                {
+                    msg[key] = json!([x, y, w, h]);
+                    if key == "browserRect"
+                        && reply["windowsApp"] == "browser"
+                        && reply["browserFill"] == true
+                    {
+                        msg["browserFill"] = json!(true);
+                    }
+                }
             }
         }
         let platform = match (reply["windowsApp"].as_str(), reply["macApp"].as_str()) {
-            (Some("notepad" | "powershell" | "explorer" | "other"), None) => Some("windowsApp"),
+            (Some("notepad" | "powershell" | "explorer" | "browser" | "other"), None) => {
+                Some("windowsApp")
+            }
             (
                 None,
-                Some("terminal" | "textedit" | "finder" | "safari" | "calculator" | "other"),
+                Some(
+                    "terminal" | "textedit" | "finder" | "safari" | "browser" | "calculator"
+                    | "other",
+                ),
             ) => Some("macApp"),
             _ => None,
         };
@@ -262,7 +282,10 @@ pub(crate) fn sanitize(reply: &Value) -> io::Result<Value> {
                 && matches!(
                     reply["appError"].as_str(),
                     Some(
-                        "launch_failed"
+                        "field_not_found"
+                            | "field_not_editable"
+                            | "field_not_empty"
+                            | "launch_failed"
                             | "window_not_found"
                             | "ambiguous_window"
                             | "focus_denied"
@@ -304,6 +327,7 @@ pub(crate) fn sanitize(reply: &Value) -> io::Result<Value> {
 #[derive(Clone)]
 struct Grant {
     guided: Option<ai::Lease>,
+    browser_fill: Option<[u64; 4]>,
     windows_apps: bool,
     mac_apps: bool,
     modes: Option<Value>,
@@ -336,6 +360,14 @@ impl Grant {
         Some(Self {
             guided: None,
             mac_apps: msg["desktop"] == true && msg["macApp"].is_string(),
+            browser_fill: if msg["desktop"] == true
+                && msg["windowsApp"] == "browser"
+                && msg["browserFill"] == true
+            {
+                serde_json::from_value(msg["browserRect"].clone()).ok()
+            } else {
+                None
+            },
             windows_apps: msg["desktop"] == true && msg["windowsApp"].is_string(),
             modes: msg.get("displayModes").and_then(display_modes),
             copy_out: msg["desktop"] == true && msg["copyOut"] == true,
@@ -366,9 +398,24 @@ impl Grant {
                         Some("terminal" | "textedit" | "finder" | "safari" | "calculator") => {
                             self.mac_apps
                         }
+                        Some("browser") => self.windows_apps && event["kind"] == "focusApp",
                         Some("powershell" | "notepad" | "explorer") => self.windows_apps,
                         _ => false,
                     }
+            }
+            Some("fillField") => {
+                map.len() == 4
+                    && inside("x", "y")
+                    && self.browser_fill.is_some_and(|[l, t, w, h]| {
+                        let x = event["x"].as_u64().unwrap();
+                        let y = event["y"].as_u64().unwrap();
+                        x >= l && x - l < w && y >= t && y - t < h
+                    })
+                    && event["value"].as_str().is_some_and(|s| {
+                        !s.trim().is_empty()
+                            && s.chars().count() <= 256
+                            && !s.chars().any(char::is_control)
+                    })
             }
             Some("runDialog") => self.windows_apps && map.len() == 1,
             Some("resolution") if self.desktop => {
@@ -612,7 +659,7 @@ type Authorized = (
     Option<u64>,
     bool,
     Preview,
-    bool,
+    Option<usize>,
     Seat,
 );
 fn authorize(
@@ -656,6 +703,15 @@ fn authorize(
     };
     let burst = req["op"] == "burst";
     let guided = req["guidedControls"] == true;
+    let offset = match req.get("controlStart") {
+        None => 0,
+        Some(n) if guided && !burst && input.is_none() && req["base"].is_u64() => {
+            n.as_u64()
+                .filter(|v| (1..16384).contains(v))
+                .ok_or("bad_request")? as usize
+        }
+        _ => return Err("bad_request"),
+    };
     let seat = match req.get("desktopSeat") {
         None => Seat::Native,
         Some(v) if req["base"].is_null() && input.is_none() && !burst => match v.as_str() {
@@ -676,6 +732,7 @@ fn authorize(
                     + usize::from(input.is_some())
                     + usize::from(req.get("sound").is_some())
                     + usize::from(guided)
+                    + usize::from(offset != 0)
                     + usize::from(seat != Seat::Native)
                     + usize::from(preview != Preview::Normal)
         })
@@ -705,7 +762,7 @@ fn authorize(
                     clipboard::is_clip(e)
                         || matches!(
                             e["kind"].as_str(),
-                            Some("resolution" | "openApp" | "focusApp" | "runDialog")
+                            Some("fillField" | "resolution" | "openApp" | "focusApp" | "runDialog")
                         )
                 }))
             || !events.iter().all(|e| permit.accepts(e))
@@ -726,7 +783,7 @@ fn authorize(
         quality,
         burst,
         preview,
-        guided,
+        guided.then_some(offset),
         seat,
     ))
 }
@@ -930,8 +987,10 @@ impl Hub {
                 .and_then(|events| events.get(0))
                 .filter(|e| clipboard::is_clip(e));
             let src = source.as_mut().ok_or(io::ErrorKind::NotConnected)?;
-            let inspect =
-                guided && native_lan && !hd2 && self.viewers.lock().unwrap().controls(&peer);
+            let inspect = guided.is_some()
+                && native_lan
+                && !hd2
+                && self.viewers.lock().unwrap().controls(&peer);
             if input.as_ref().is_some_and(|e| e[0]["kind"] == "control") && !inspect {
                 return reader.reject("read_only");
             }
@@ -942,6 +1001,9 @@ impl Hub {
                 let mut req = self.source.request(base);
                 if inspect {
                     req["guidedControls"] = json!(true);
+                    if let Some(start @ 1..) = guided {
+                        req["controlStart"] = json!(start);
+                    }
                 }
                 if preview == Preview::Compact {
                     req["compactPreview"] = Value::Bool(true);
@@ -1055,6 +1117,8 @@ impl Hub {
                     need_full = false;
                     if !native_lan {
                         value.as_object_mut().unwrap().remove("focusRect");
+                        value.as_object_mut().unwrap().remove("browserRect");
+                        value.as_object_mut().unwrap().remove("browserFill");
                         value.as_object_mut().unwrap().remove("windowsApp");
                         value.as_object_mut().unwrap().remove("macApp");
                         value.as_object_mut().unwrap().remove("appError");
@@ -1076,6 +1140,8 @@ impl Hub {
                             "inputOk",
                             "focusEpoch",
                             "focusRect",
+                            "browserRect",
+                            "browserFill",
                             "windowsApp",
                             "macApp",
                             "appError",
@@ -1144,7 +1210,7 @@ impl Hub {
                             quality,
                             false,
                             preview,
-                            false,
+                            None,
                             Seat::Native,
                         ));
                     }
@@ -1865,6 +1931,27 @@ mod tests {
         assert_eq!(exchange(&mut viewer, live)["video"]["seq"], 2);
         assert_eq!(exchange(&mut viewer, key)["error"], "expired_frame");
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn continuation_requires_guided_read_and_prior_frame() {
+        let token = "a".repeat(64);
+        let secret = Sha256::digest(token.as_bytes()).into();
+        let q = json!({"token":token,"op":"live","base":7,"guidedControls":true,"controlStart":12});
+        let auth = |r: &Value| authorize(r.to_string().as_bytes(), &secret, None);
+        assert_eq!(auth(&q).unwrap().7, Some(12));
+        for (key, value) in [
+            ("guidedControls", json!(false)),
+            ("base", Value::Null),
+            ("controlStart", json!(0)),
+            ("controlStart", json!(16384)),
+            ("input", json!([])),
+            ("op", json!("burst")),
+        ] {
+            let mut bad = q.clone();
+            bad[key] = value;
+            assert!(auth(&bad).is_err());
+        }
     }
 
     #[test]
@@ -3036,6 +3123,7 @@ mod tests {
             serde_json::to_vec(&json!({"op":"live","base":5,"token":token,"input":input})).unwrap()
         };
         let mut grant = Grant {
+            browser_fill: None,
             windows_apps: false,
             guided: None,
             mac_apps: false,
@@ -3066,7 +3154,7 @@ mod tests {
                 None,
                 false,
                 Preview::Normal,
-                false,
+                None,
                 Seat::Native
             ))
         );
@@ -3219,6 +3307,21 @@ mod tests {
     }
 
     #[test]
+    fn mac_browser_region_requires_a_single_browser_platform_and_control() {
+        let mut r = json!({"ok":true,"video":{"kind":"same","size":[100,100],"seq":1},"desktop":true,
+            "control":true,"macApp":"browser","focusEpoch":1,"browserRect":[2,5,90,90],"browserFill":true});
+        for app in ["browser", "safari", "finder"] {
+            r["macApp"] = json!(app);
+            let clean = sanitize(&r).unwrap();
+            assert_eq!(clean["browserRect"].is_array(), app != "finder");
+            assert!(clean["browserFill"].is_null());
+        }
+        r["macApp"] = json!("browser");
+        r["control"] = json!(false);
+        assert!(sanitize(&r).unwrap()["browserRect"].is_null());
+    }
+
+    #[test]
     fn mac_apps_are_platform_specific_and_require_control() {
         let mut r = json!({"ok":true,"video":{"kind":"same","size":[100,100],"seq":1},"desktop":true,"control":true,"macApp":"textedit"});
         let clean = sanitize(&r).unwrap();
@@ -3259,12 +3362,46 @@ mod tests {
         assert!(!grant(&reply).accepts(&open));
         reply["windowsApp"] = json!("other");
         assert!(grant(&reply).accepts(&open));
+        assert!(grant(&reply).accepts(&json!({"kind":"focusApp","app":"browser"})));
+        assert!(!grant(&reply).accepts(&json!({"kind":"openApp","app":"browser"})));
         assert!(
             !grant(&reply).accepts(&json!({"kind":"openApp","app":"powershell","args":"extra"}))
         );
         assert!(!grant(&reply).accepts(&json!({"kind":"openApp","app":"unlisted"})));
         reply["desktop"] = json!(false);
         assert!(!grant(&reply).accepts(&open));
+    }
+
+    #[test]
+    fn browser_field_grants_require_explicit_host_support_and_in_bounds_value() {
+        let msg = json!({"ok":true,"video":{"kind":"same","size":[100,100],"seq":1},"desktop":true,"control":true,"windowsApp":"browser","focusEpoch":4,"browserRect":[10,20,40,50],"browserFill":true});
+        let grant = |r: &Value| Grant::advertised(&sanitize(r).unwrap()).unwrap();
+        let event = json!({"kind":"fillField","x":10,"y":69,"value":"Test"});
+        assert!(grant(&msg).accepts(&event));
+        for key in [
+            "browserFill",
+            "browserRect",
+            "focusEpoch",
+            "desktop",
+            "windowsApp",
+        ] {
+            let mut other = msg.clone();
+            other.as_object_mut().unwrap().remove(key);
+            assert!(!grant(&other).accepts(&event));
+        }
+        for (k, v) in [
+            ("x", json!(9)),
+            ("x", json!(50)),
+            ("y", json!(70)),
+            ("value", json!("")),
+            ("value", json!("two\nlines")),
+            ("value", json!("z".repeat(257))),
+            ("extra", json!(true)),
+        ] {
+            let mut bad = event.clone();
+            bad[k] = v;
+            assert!(!grant(&msg).accepts(&bad));
+        }
     }
 
     #[test]

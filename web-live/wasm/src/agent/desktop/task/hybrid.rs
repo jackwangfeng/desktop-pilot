@@ -6,7 +6,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 pub(super) const AUTO: usize = usize::MAX;
 pub(super) const INSPECT: &str = "Inspect the authorized image for a visual target";
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Hybrid {
     apps: Vec<String>,
@@ -16,7 +16,13 @@ pub(super) struct Hybrid {
     hotkeys: Vec<String>,
     type_text: bool,
     scroll: bool,
-    region: Option<[u32; 4]>,
+    pub(super) region: Option<[u32; 4]>,
+    pub(super) browser: bool,
+    pub(super) target_text: Option<String>,
+    #[serde(skip)]
+    bound_browser: Option<[u32; 4]>,
+    #[serde(skip)]
+    bound_fill: bool,
     live_port: Option<u16>,
 }
 impl Hybrid {
@@ -24,20 +30,83 @@ impl Hybrid {
         self.live_port.is_some()
     }
     pub(super) fn validate(&self) -> bool {
-        (!self.apps.is_empty() || self.anchor.is_some())
+        (!self.apps.is_empty() || self.anchor.is_some() || self.browser)
+            && (!self.browser || self.apps.is_empty())
+            && self
+                .target_text
+                .as_deref()
+                .is_none_or(|t| self.browser && valid_target(t))
             && self.apps.iter().all(|a| known(a))
             && self.anchor.as_deref().is_none_or(valid)
             && self.keys.iter().all(|k| KEYS.contains(&k.as_str()))
             && self.hotkeys.iter().all(|k| HOTKEYS.contains(&k.as_str()))
             && self
                 .live_port
-                .is_none_or(|p| p != 0 && self.region.is_some())
-            && (!self.scroll || self.region.is_some())
+                .is_none_or(|p| p != 0 && (self.browser || self.region.is_some()))
+            && (!self.scroll || self.browser || self.region.is_some())
             && self.region.is_none_or(|[x, y, w, h]| {
                 w > 0 && h > 0 && x.checked_add(w).is_some() && y.checked_add(h).is_some()
             })
     }
+    pub(super) fn bind_browser(&mut self, s: &Value) -> Result<()> {
+        if !self.browser {
+            return Ok(());
+        }
+        self.check_scope(s)?;
+        if s["browser_region"].is_null() && self.region.is_some() {
+            return Ok(());
+        }
+        let [x, y, w, h]: [u32; 4] = serde_json::from_value(s["browser_region"].clone())
+            .map_err(|_| "browser_region_unavailable")?;
+        let right = x.checked_add(w).ok_or("invalid_click_region")?;
+        let bottom = y.checked_add(h).ok_or("invalid_click_region")?;
+        if w == 0
+            || h == 0
+            || u64::from(right) > s["width"].as_u64().unwrap_or(0)
+            || u64::from(bottom) > s["height"].as_u64().unwrap_or(0)
+        {
+            return Err("invalid_click_region");
+        }
+        self.bound_browser = Some([x, y, w, h]);
+        self.bound_fill = s["browser_fill"] == true;
+        self.region = if let Some([a, b, c, d]) = self.region {
+            let (l, t, r, u) = (x.max(a), y.max(b), right.min(a + c), bottom.min(b + d));
+            if l >= r || t >= u {
+                return Err("outside_scope");
+            }
+            Some([l, t, r - l, u - t])
+        } else {
+            self.bound_browser
+        };
+        Ok(())
+    }
+    pub(super) fn check_scope(&self, s: &Value) -> Result<()> {
+        if self.browser && !matches!(s["foreground_app"].as_str(), Some("browser" | "safari")) {
+            return Err("browser_not_foreground");
+        }
+        if self.bound_fill && s["browser_fill"] != true {
+            return Err("browser_fill_unavailable");
+        }
+        if let Some(rect) = self.bound_browser
+            && s["browser_region"] != json!(rect)
+        {
+            return Err("browser_region_changed");
+        }
+        if let Some(anchor) = &self.anchor
+            && self.apps.is_empty()
+        {
+            match labels(s).filter(|l| *l == anchor).count() {
+                0 => return Err("anchor_missing"),
+                1 => (),
+                _ => return Err("anchor_ambiguous"),
+            }
+        }
+        Ok(())
+    }
     pub(super) fn matches(&self, s: &Value) -> bool {
+        if self.check_scope(s).is_err() {
+            return false;
+        }
         (self.apps.is_empty() || self.apps.iter().any(|app| s["foreground_app"] == *app))
             && self.anchor.as_deref().is_none_or(|a| has(s, a))
     }
@@ -76,9 +145,25 @@ impl Hybrid {
                 } else {
                     continue;
                 };
+                // Web controls are window-relative. Never offer one outside
+                // full-browser scope or in a narrower pixel region.
+                if c["web"] == true {
+                    if !self.browser
+                        || (op == "set_text" && !self.type_text)
+                        || self.bound_browser.is_none()
+                        || self.region != self.bound_browser
+                    {
+                        continue;
+                    }
+                } else if self.bound_fill && op == "set_text" {
+                    continue;
+                }
                 let Some(raw) = c["name"].as_str() else {
                     continue;
                 };
+                if c["web"] == true && super::goal::web_target(s, raw, op).is_err() {
+                    continue;
+                }
                 let mut name = raw.to_owned();
                 let duplicate = all
                     .iter()
@@ -138,7 +223,10 @@ impl Hybrid {
                 plan.add(format!("{op} {key}"), json!({"action":op,"key":key}))?
             }
         }
-        if self.type_text && s["focus_tracking"] == true {
+        if self.type_text
+            && s["focus_tracking"] == true
+            && !matches!(s["foreground_app"].as_str(), Some("browser" | "safari"))
+        {
             plan.add(
                 "Type into focused field".into(),
                 json!({"action":"type_text"}),
@@ -169,14 +257,17 @@ impl Hybrid {
     }
 }
 impl Plan {
-    fn add(&mut self, name: String, event: Value) -> Result<()> {
+    pub(super) fn add(&mut self, name: String, event: Value) -> Result<()> {
         if self.choices.len() >= 128 {
             return Err("too_many_controls");
         }
         if self.choices.iter().any(|(n, _, _)| n == &name) {
             return Err("ambiguous_action");
         }
-        let field = matches!(event["action"].as_str(), Some("type_text" | "set_text"));
+        let field = matches!(
+            event["action"].as_str(),
+            Some("type_text" | "set_text" | "fill_field")
+        );
         let (list, role, op) = if field {
             (&mut self.grant.set_text, "text", "set_text")
         } else {
@@ -269,6 +360,22 @@ struct Crop {
 }
 impl Crop {
     fn new(s: &Value, rect: [u32; 4]) -> Result<Self> {
+        Self::render(s, rect, false)
+    }
+    fn render(s: &Value, rect: [u32; 4], ocr: bool) -> Result<Self> {
+        Self::render_variant(s, rect, ocr, false)
+    }
+    fn light(s: &Value, rect: [u32; 4]) -> Result<Self> {
+        Self::render_variant(s, rect, true, true)
+    }
+    fn ocr_size(w: u32, h: u32) -> (u32, u32) {
+        let scale = (w as f64 / 2048.).max(h as f64 / 1440.).max(1.);
+        (
+            ((w as f64 / scale).floor() as u32).max(1),
+            ((h as f64 / scale).floor() as u32).max(1),
+        )
+    }
+    fn render_variant(s: &Value, rect: [u32; 4], ocr: bool, light: bool) -> Result<Self> {
         let [x, y, w, h] = rect;
         let raw = STANDARD
             .decode(s["png_base64"].as_str().ok_or("missing_image")?)
@@ -299,8 +406,14 @@ impl Crop {
             .max(h as f64 / 768.)
             .max(1.)
             .max((w as f64 * h as f64 / 500000.).sqrt());
-        let width = ((w as f64 / scale).floor() as u32).max(1);
-        let height = ((h as f64 / scale).floor() as u32).max(1);
+        let (width, height) = if ocr {
+            Self::ocr_size(w, h)
+        } else {
+            (
+                ((w as f64 / scale).floor() as u32).max(1),
+                ((h as f64 / scale).floor() as u32).max(1),
+            )
+        };
         let mut rgb = Vec::with_capacity((width * height * 3) as usize);
         for j in 0..height {
             for i in 0..width {
@@ -311,6 +424,16 @@ impl Crop {
             }
         }
         let mut bytes = vec![];
+        if light {
+            for pixel in rgb.chunks_exact_mut(3) {
+                let level = if pixel.iter().all(|&x| x >= 247) {
+                    255
+                } else {
+                    0
+                };
+                pixel.fill(level);
+            }
+        }
         let mut enc = png::Encoder::new(&mut bytes, width, height);
         enc.set_color(png::ColorType::Rgb);
         enc.set_depth(png::BitDepth::Eight);
@@ -329,7 +452,11 @@ impl Crop {
                     .any(|(a, b)| a.abs_diff(*b) > 12)
             }),
             png: STANDARD.encode(bytes),
-            hints: surfaces(&rgb, width, height),
+            hints: if ocr {
+                vec![]
+            } else {
+                surfaces(&rgb, width, height)
+            },
             width,
             height,
             rect,
@@ -347,6 +474,17 @@ impl Crop {
         }
     }
 }
+pub(super) mod ocr;
+pub(super) fn check_target(old: &Value, fresh: &Value, h: &Hybrid) -> Result<bool> {
+    check(fresh)?;
+    if !same_context(old, fresh) || !h.matches(fresh) {
+        return Err("focus_changed");
+    }
+    let rect = h.region.ok_or("missing_region")?;
+    Ok(old["controls"] == fresh["controls"]
+        && (old["png_base64"] == fresh["png_base64"]
+            || Crop::render(old, rect, true)?.png == Crop::render(fresh, rect, true)?.png))
+}
 fn center(i: u32, extent: u32, samples: u32) -> u32 {
     ((2 * i as u64 + 1) * extent as u64 / (2 * samples as u64)) as u32
 }
@@ -360,6 +498,7 @@ pub(super) struct Vision {
 fn same_context(old: &Value, new: &Value) -> bool {
     [
         "foreground_app",
+        "browser_region",
         "focus_revision",
         "width",
         "height",
@@ -593,6 +732,91 @@ mod tests {
         serde_json::from_value(json!({"model":"test","port":1,"goal":"label Paris","request_id":"sample-001","hybrid":h,"expect":{"label_prefix":"done"}})).unwrap()
     }
     #[test]
+    fn browser_auto_never_offers_blind_keyboard_entry() {
+        let mut p =
+            task(json!({"browser":true,"region":[0,0,64,64],"type_text":true,"controls":true}));
+        let mut s = screen(64, 64);
+        s["foreground_app"] = json!("browser");
+        s["browser_region"] = json!([0, 0, 64, 64]);
+        s["browser_fill"] = json!(true);
+        s["controls"] =
+            json!([{"enabled":true,"id":"c1","role":"text","name":"label","actions":["set_text"]}]);
+        p.hybrid.as_mut().unwrap().bind_browser(&s).unwrap();
+        let plan = Plan::new(&p, &s, &[], 1).unwrap();
+        assert!(
+            !plan
+                .choices
+                .iter()
+                .any(|(_, _, e)| matches!(e["action"].as_str(), Some("type_text" | "set_text")))
+        );
+        s["browser_fill"] = json!(false);
+        assert_eq!(
+            p.hybrid.as_ref().unwrap().check_scope(&s),
+            Err("browser_fill_unavailable")
+        );
+    }
+    #[test]
+    fn native_web_actions_respect_browser_bounds_and_text_permission() {
+        let mut s = screen(64, 64);
+        s["foreground_app"] = json!("safari");
+        s["browser_region"] = json!([0, 0, 64, 64]);
+        s["controls"] = json!([{"web":true,"enabled":true,"id":"c1","role":"text","name":"Email","actions":["set_text"]},
+            {"web":true,"enabled":true,"id":"c2","name":"Save","role":"push-button","actions":["invoke"]}]);
+        for (width, write) in [(64, true), (64, false), (48, true)] {
+            let mut p = task(
+                json!({"browser":true,"region":[0,0,width,64],"controls":true,"type_text":write}),
+            );
+            p.hybrid.as_mut().unwrap().bind_browser(&s).unwrap();
+            let plan = Plan::new(&p, &s, &[], 1).unwrap();
+            assert_eq!(
+                plan.choices.iter().any(|(_, _, e)| e["id"] == "c1"),
+                width == 64 && write
+            );
+            assert_eq!(
+                plan.choices.iter().any(|(_, _, e)| e["id"] == "c2"),
+                width == 64
+            );
+        }
+    }
+    #[test]
+    fn browser_only_allows_recognized_foreground_and_region() {
+        let p = task(json!({"browser":true,"region":[0,0,64,64]}));
+        p.validate().unwrap();
+        let mut s = screen(64, 64);
+        s["foreground_app"] = json!("other");
+        let h = p.hybrid.as_ref().unwrap();
+        assert_eq!(h.check_scope(&s), Err("browser_not_foreground"));
+        assert!(Plan::new(&p, &s, &[], 1).is_err());
+        s["foreground_app"] = json!("browser");
+        assert_eq!(Plan::new(&p, &s, &[], 1).unwrap().visual, Some(AUTO));
+        let strict = task(json!({"browser":true,"region":[0,0,64,64],"anchor":"tab name"}));
+        assert_eq!(
+            strict.hybrid.as_ref().unwrap().check_scope(&s),
+            Err("anchor_missing")
+        );
+        let mut auto = task(json!({"browser":true}));
+        auto.validate().unwrap();
+        let h = auto.hybrid.as_mut().unwrap();
+        assert_eq!(h.bind_browser(&s), Err("browser_region_unavailable"));
+        s["browser_region"] = json!([5, 8, 50, 42]);
+        s["width"] = json!(64);
+        s["height"] = json!(64);
+        h.bind_browser(&s).unwrap();
+        assert_eq!(h.region, Some([5, 8, 50, 42]));
+        s["browser_region"] = json!([4, 8, 50, 42]);
+        assert_eq!(h.check_scope(&s), Err("browser_region_changed"));
+        let mut limited = task(json!({"browser":true,"region":[0,0,20,20]}));
+        let h = limited.hybrid.as_mut().unwrap();
+        h.bind_browser(&s).unwrap();
+        assert_eq!(h.region, Some([4, 8, 16, 12]));
+        assert!(
+            task(json!({"browser":true,"apps":["powershell"],"region":[0,0,64,64]}))
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
     fn crop_is_bounded_and_projects_inside() {
         let s = screen(1920, 1080);
         let a = Crop::new(&s, [110, 70, 1700, 950]).unwrap();
@@ -664,6 +888,26 @@ mod tests {
         assert!(!same_context(&old, &s));
         s["controls"] = json!([]);
         assert!(Plan::new(&p, &s, &[], 1).is_err());
+    }
+    #[test]
+    fn ocr_recheck_requires_same_screen_and_focus() {
+        let p = task(json!({"anchor":"Workspace","region":[0,0,64,64]}));
+        let h = p.hybrid.as_ref().unwrap();
+        let mut shot = screen(64, 64);
+        shot["ok"] = json!(true);
+        shot["writable"] = json!(true);
+        assert_eq!(check_target(&shot, &shot, h), Ok(true));
+        let mut fresh = shot.clone();
+        fresh["focus_revision"] = json!(3);
+        assert_eq!(check_target(&shot, &fresh, h), Err("focus_changed"));
+        fresh = shot.clone();
+        fresh["controls"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"label","name":"Dialog"}));
+        assert_eq!(check_target(&shot, &fresh, h), Ok(false));
+        fresh["writable"] = json!(false);
+        assert_eq!(check_target(&shot, &fresh, h), Err("read_only"));
     }
     #[test]
     fn controls_are_scoped_and_do_not_grant_vision() {

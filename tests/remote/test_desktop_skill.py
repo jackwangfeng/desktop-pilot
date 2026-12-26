@@ -40,6 +40,55 @@ for i,line in enumerate(sys.stdin):
     if case:
         result = dict(ok=True, writable="--write" in sys.argv, view=f"view{i}", width=1,
                       height=1, png_base64=image)
+        if case=="runtime" and cmd["op"]!="look":
+            op=cmd["op"]
+            if op=="queue_start":
+                assert cmd["view"]=="view0"
+                queue="abcd000000000000"
+                status="open"
+                result=dict(ok=True,queue=queue)
+            elif op in ("subscribe","unsubscribe"):
+                result=dict(ok=True)
+            elif op=="sample":
+                result=dict(ok=True,ready=True,state=dict(scheduler=dict(queue=queue,status=status)),png_base64=image)
+            else:
+                assert op in ("queue_finish","queue_cancel","queue_push","runtime_state")
+                if op!="runtime_state":
+                    assert cmd["queue"]==queue
+                if op=="queue_push":
+                    assert cmd["index"]==0 and "step" not in cmd
+                if op=="queue_finish":status="complete"
+                if op=="queue_cancel":status="stopped"
+                result=dict(ok=True,state=dict(scheduler=dict(queue=queue,status=status)))
+            print(json.dumps(result),flush=True)
+            continue
+        if case=="detail":
+            if i==0:
+                assert cmd==dict(op="look")
+            elif i==1:
+                assert cmd==dict(op="look",region=[0,0,1,1])
+                result.update(image_region=cmd["region"])
+            else:
+                assert i==2 and cmd==dict(op="act",view="view1",action="invoke",id="c0",expect="Done")
+                result.update(dispatched=True,verified=True)
+            print(json.dumps(result),flush=True)
+            continue
+        if case=="flow":
+            if i==0:
+                assert cmd==dict(op="look")
+            else:
+                assert i==1 and cmd==dict(op="flow",view="view0",steps=[dict(action="invoke",id="c1")],expect="Done")
+                result.update(dispatched=True,completed=1,verified=True)
+            print(json.dumps(result),flush=True)
+            continue
+        if case=="pages":
+            if i == 1:
+                assert cmd == dict(op="look", more=True)
+            else:
+                assert cmd == dict(op="look")
+            result.update(controls_partial=True, controls_more=i==0)
+            print(json.dumps(result),flush=True)
+            continue
         if case=="controls":
             if i==0:
                 assert cmd=={"op":"look"}
@@ -52,6 +101,36 @@ for i,line in enumerate(sys.stdin):
                 result.update(mode="visual",dispatched=True)
             else:
                 raise AssertionError("unexpected action")
+            print(json.dumps(result),flush=True)
+            continue
+        if case=="borrow" and cmd["op"]=="run_goal":
+            assert cmd==dict(op="run_goal",goal="check example")
+            print(json.dumps(dict(ok=True,verified=True,actions=[],status="verified")),flush=True)
+            continue
+        if case=="borrow" and cmd["op"]=="guide_task":
+            assert cmd["profile"]["hybrid"]["browser"]
+            assert cmd["args"]["goal"]=="check example"
+            print(json.dumps(dict(ok=True,verified=True,receipt="Test completed")),flush=True)
+            continue
+        if case=="page":
+            if i == 2:
+                assert cmd==dict(op="page_state",region=[0,0,1,1])
+                result.update(page_state="unknown",page_region=cmd["region"])
+            else:
+                assert cmd=={"op":"look" if i==0 else "page_state"}
+            result.update(foreground_app="browser",browser_region=[0,0,1,1])
+            if i==1:
+                result.update(page_state="human_verification",page_next="Pause for user verification.")
+            print(json.dumps(result),flush=True)
+            continue
+        if case=="field":
+            result.update(foreground_app="browser",browser_fill=True)
+            if i==1:
+                assert cmd==dict(op="fill_field",label="Field",value="Example",view="view0")
+                result.update(verified=True,dispatched=True)
+            elif i==2:
+                assert cmd["op"]=="fill_field" and cmd["view"]=="view1"
+                result.update(ok=False,error="field_not_empty",verified=False,dispatched=False)
             print(json.dumps(result),flush=True)
             continue
         if case=="literal":
@@ -187,10 +266,14 @@ class DesktopSkill(unittest.TestCase):
         proc, first, send = self.guided("controls")
         self.assertIn("Use controls first",first["next"])
         self.assertIn('view0 invoke ID',first["next"])
-        self.assertEqual(send("view0 set_text c2 no")["error"], "invalid_control")
+        bad = send("view0 set_text c2 no")
+        self.assertEqual(bad["error"], "invalid_control")
+        self.assertEqual(bad["failure"]["reason"], "action_unavailable")
+        self.assertEqual(bad["failure"]["execution"], "not_sent")
+        self.assertNotIn("failure", send("help"))
         edit=send('["view0 invoke c2"]')
         self.assertTrue(edit["dispatched"])
-        self.assertEqual(send("view1 invoke c2")["error"], "invalid_control")
+        self.assertEqual(send("view1 invoke c2")["failure"]["reason"], "control_not_in_view")
         visual=send('["view1 set_text c7 AB 27"]')
         self.assertEqual(visual["mode"], "visual")
         self.assertIn("Inspect image_path",visual["next"])
@@ -325,6 +408,45 @@ class DesktopSkill(unittest.TestCase):
         self.assertFalse((self.work/"writes").exists())
         self.assert_disconnected(proc)
 
+    def test_background_and_planner_share_one_connection(self):
+        self.env["GUIDE_TEST"]="borrow"
+        login=self.work/"login"
+        login.write_text(json.dumps(dict(address=ADDRESS,fingerprint=PIN,password="fixture-only")))
+        login.chmod(0o600)
+        opened=self.manager("start","--login-file",str(login),"--via","jump","--write")
+        self.assertTrue(opened["background"])
+        try:
+            name=opened["dp_session"]
+            delegated=self.manager("goal",data=b"check example\n")
+            self.assertTrue(delegated["verified"])
+            self.assertTrue(delegated["reused"])
+            self.assertEqual(delegated["dp_session"],name)
+            self.assertEqual(self.manager("status",code=1)["error"],"refresh_required")
+            for target in (["--session",name],["--login-file",str(login),"--via","jump"]):
+                result=subprocess.run([sys.executable,str(DP.with_name("desktop_task.py")),*target,
+                    "--write","--auto","--region","0","0","1","1","--expect-screen","Test completed",
+                    "--request-id","borrow-test-01"],input=b"check example",capture_output=True,
+                    env=self.env,timeout=6)
+                self.assertEqual(result.returncode,0,(result.stderr,result.stdout))
+                report=json.loads(result.stdout)
+                self.assertTrue(report["verified"] and report["reused"])
+                self.assertEqual(report["dp_session"],name)
+                self.assertTrue(self.manager("look")["writable"])
+            self.assertEqual(len(self.manager("list")["sessions"]),1)
+        finally:
+            self.assertTrue(self.manager("quit")["disconnected"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux pipe detection")
+    def test_password_only_pipe_keeps_session(self):
+        self.env["GUIDE_TEST"]="borrow"
+        result=subprocess.run(self.cmd+["--guide","--via","jump","--write"],
+                              input=b"fixture-only\n",env=self.env,capture_output=True,timeout=6)
+        self.assertTrue(json.loads(result.stdout)["background"])
+        try:
+            self.assertTrue(self.manager("look")["ok"])
+        finally:
+            self.assertTrue(self.manager("quit")["disconnected"])
+
     def test_session_can_recover_from_pending_plain_input(self):
         import select
         proc, _, _ = self.guided("mac")
@@ -336,6 +458,19 @@ class DesktopSkill(unittest.TestCase):
         self.assertEqual(self.manager("status")["view"],"view0")
         self.assertTrue(self.manager("quit")["disconnected"])
         self.assertEqual(proc.wait(timeout=5),0)
+
+    def test_external_host_scope(self):
+        import uuid
+        self.env.pop("CODEX_THREAD_ID", None)
+        session = str(uuid.uuid4())
+        self.env["DESKTOP_PILOT_SESSION_ID"] = session
+        proc, first, _ = self.guided("literal")
+        self.assertEqual(self.manager("list")["sessions"][0]["dp_session"], first["dp_session"])
+        for other in (dict(self.env, DESKTOP_PILOT_SESSION_ID=str(uuid.uuid4())),
+                      dict(self.env, CODEX_THREAD_ID=session)):
+            self.assertEqual(self.manager("list", env=other)["sessions"], [])
+        self.assertTrue(self.manager("quit")["disconnected"])
+        self.assertEqual(proc.wait(timeout=5), 0)
 
     def test_reuse_lifecycle_and_thread_scope(self):
         proc, first, _ = self.guided("literal")
@@ -351,6 +486,99 @@ class DesktopSkill(unittest.TestCase):
         self.assertTrue(self.manager("quit")["disconnected"])
         self.assertEqual(proc.wait(timeout=5), 0)
         self.assertEqual(self.manager("list")["sessions"], [])
+
+    def test_session_send_matches_guide_syntax_without_replay(self):
+        proc, _, _ = self.guided("normal")
+        first = self.manager("send", data=b'["view0 click 0 0"]\n')
+        self.assertTrue(first["dispatched"])
+        stale = self.manager("send", data=b'["view0 click 0 0"]', code=1)
+        self.assertEqual(stale["error"], "view_mismatch")
+        for invalid in (b'[view1 click 0 0]', b'["look","quit"]', b'["look"]["quit"]',
+                        br'["view1 type C:\bad\path"]', b'["view1 click 0 0"]\nquit'):
+            reply = self.manager("send", data=invalid, code=1)
+            self.assertIn(reply["error"], ("invalid_escape", "invalid_json", "invalid_command_frame"))
+            self.assertFalse(reply["dispatched"])
+            self.assertEqual(reply["execution"], "not_sent")
+        self.assertTrue(self.manager("send", data=b"view1 click 0 0\n")["dispatched"])
+        self.assertEqual(self.manager("send", data=b'["look"]')["view"], "view3")
+        self.assertEqual((self.work/"writes").read_text(), "11")
+        self.assert_disconnected(proc)
+
+    def run_drive(self,proposal,code):
+        self.guided("runtime")
+        config={"view":"view0","streams":["state","keyframes"],"steps":[{"action":"set_text","id":"c0","value":"private-example"}]}
+        result=subprocess.run([sys.executable,str(DP),"session","drive"],env=self.env,
+            input=json.dumps(config).encode()+b"\n"+proposal,capture_output=True,timeout=5)
+        self.assertEqual(result.returncode,code,result.stderr)
+        self.assertNotIn(b"private-example",result.stdout)
+        self.assertEqual(self.manager("runtime_state")["state"]["scheduler"]["status"],"stopped" if code else "complete")
+        self.manager("quit")
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def test_drive_stream_to_image_and_receipt(self):
+        rows=self.run_drive(b'{"select":0}\n{"finish":true}\n',0)
+        self.assertIn("png_base64",rows[-1])
+        self.assertEqual(rows[-1]["state"]["scheduler"]["status"],"complete")
+
+    def test_drive_rejects_provider_injected_step(self):
+        rows=self.run_drive(b'{"select":0,"value":"override"}\n',1)
+        self.assertEqual(rows[-1]["error"],"drive_interrupted")
+
+    def test_drive_truncation_cancels(self):
+        self.run_drive(b'{"select":',1)
+
+    def test_session_flow_preserves_view_and_refuses_replay(self):
+        proc, _, _ = self.guided("flow")
+        data=b'{"view":"view0","steps":[{"action":"invoke","id":"c1"}],"expect":"Done"}'
+        result=self.manager("flow",data=data)
+        self.assertEqual(result["completed"],1)
+        self.assertTrue(result["verified"])
+        self.assertEqual(self.manager("flow",data=data,code=1)["error"],"view_mismatch")
+        self.assert_disconnected(proc)
+
+    def test_detail_and_single_action_receipt(self):
+        proc, _, _ = self.guided("detail")
+        detail = self.manager("look", "--region", "0", "0", "1", "1")
+        self.assertEqual(detail["image_region"], [0,0,1,1])
+        data = b'{"view":"view1","action":"invoke","id":"c0","expect":"Done"}'
+        self.assertTrue(self.manager("act", data=data)["verified"])
+        stale = self.manager("act", data=data, code=1)
+        self.assertEqual(stale["error"], "view_mismatch")
+        self.assertEqual(stale["failure"]["inspect"], "look")
+        self.assertFalse(stale["failure"]["retryable"])
+        self.assert_disconnected(proc)
+
+    def test_control_pages_keep_session(self):
+        proc, _, _ = self.guided("pages")
+        result = self.manager("look", "--more")
+        self.assertEqual(result["view"], "view1")
+        self.assertFalse(result["controls_more"])
+        self.assertEqual(self.manager("look", "--more", code=1)["error"], "no_more_controls")
+        self.assertEqual(self.manager("look")["view"], "view2")
+        self.assert_disconnected(proc)
+
+    def test_browser_page_is_observation(self):
+        proc, _, _ = self.guided("page")
+        result = self.manager("page")
+        self.assertEqual(result["execution"], "observed")
+        self.assertEqual(result["page_state"], "human_verification")
+        self.assertEqual(result["next"], "Pause for user verification.")
+        scoped = self.manager("page", "--region", "0", "0", "1", "1")
+        self.assertEqual(scoped["page_region"], [0,0,1,1])
+        self.assertEqual(scoped["page_state"], "unknown")
+        self.assert_disconnected(proc)
+
+    def test_browser_fill_verified_without_echo_or_replay(self):
+        proc, _, _ = self.guided("field")
+        result=self.manager("fill","Field",data=b"Example\n")
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["execution"],"verified")
+        self.assertNotIn("Example", json.dumps(result))
+        refusal=self.manager("fill","Field",data=b"Different",code=1)
+        self.assertFalse(refusal["verified"])
+        self.assertFalse(refusal["dispatched"])
+        self.assertEqual(refusal["error"],"field_not_empty")
+        self.assert_disconnected(proc)
 
     def test_literal_paths_multiline_and_no_replay(self):
         proc, first, _ = self.guided("literal")

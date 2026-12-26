@@ -1,5 +1,9 @@
 //! UI Automation adapter for one pinned top-level HWND, on the session's MTA thread.
+mod browser;
+pub(crate) use browser::WebCursor;
+mod composite;
 mod flat;
+mod renderer;
 use serde_json::{Value, json};
 use std::{collections::HashMap, fmt::Write};
 use windows::{
@@ -127,6 +131,7 @@ enum Action {
     Press(IUIAutomationInvokePattern),
     Check(IUIAutomationTogglePattern),
     Select(IUIAutomationSelectionItemPattern),
+    Expand(IUIAutomationExpandCollapsePattern, bool),
 }
 
 impl Action {
@@ -152,6 +157,8 @@ impl Action {
                 (Self::Press(button), None) => button.Invoke(),
                 (Self::Check(check), None) => check.Toggle(),
                 (Self::Select(item), None) => item.Select(),
+                (Self::Expand(item, true), None) => item.Expand(),
+                (Self::Expand(item, false), None) => item.Collapse(),
                 _ => return Err("invalid_action"),
             }
             .map_err(|_| "action_failed")
@@ -182,6 +189,7 @@ fn describe<const SNAPSHOT: bool>(
             UIA_WindowControlTypeId => "window",
             UIA_TextControlTypeId => "label",
             UIA_EditControlTypeId => "text",
+            UIA_SpinnerControlTypeId => "spin-button",
             UIA_DocumentControlTypeId => "document",
             UIA_ButtonControlTypeId => "push-button",
             UIA_CheckBoxControlTypeId => "check-box",
@@ -224,11 +232,15 @@ fn describe<const SNAPSHOT: bool>(
         let height = r.bottom.saturating_sub(r.top).max(0);
         let mut checked = false;
         let pattern = match kind {
-            UIA_EditControlTypeId => node
-                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                .ok()
-                .filter(|e| e.CurrentIsReadOnly().is_ok_and(|v| !v.as_bool()))
-                .map(Action::Edit),
+            UIA_EditControlTypeId | UIA_SpinnerControlTypeId
+                if kind == UIA_EditControlTypeId
+                    || node.CurrentIsKeyboardFocusable().is_ok_and(|v| v.as_bool()) =>
+            {
+                node.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .ok()
+                    .filter(|e| e.CurrentIsReadOnly().is_ok_and(|v| !v.as_bool()))
+                    .map(Action::Edit)
+            }
             UIA_ButtonControlTypeId | UIA_HyperlinkControlTypeId => node
                 .GetCurrentPatternAs(UIA_InvokePatternId)
                 .ok()
@@ -306,6 +318,7 @@ impl Tree {
                 .SetTreeScope(TreeScope_Element)
                 .map_err(|_| "uia_unavailable")?;
             for key in [
+                UIA_IsInvokePatternAvailablePropertyId,
                 UIA_ProcessIdPropertyId,
                 UIA_NativeWindowHandlePropertyId,
                 UIA_IsPasswordPropertyId,
@@ -346,7 +359,7 @@ impl Tree {
             if depth > MAX_DEPTH || visited > MAX_NODES {
                 return Err("tree_limit");
             }
-            if !allowed::<true>(&node, hwnd, pid) {
+            if !allowed::<true>(&node, hwnd, pid) && !self.renderer_hit(&node, hwnd, pid) {
                 if depth == 0 {
                     return Err("window_changed");
                 }
@@ -367,7 +380,7 @@ impl Tree {
                 })?;
                 children.push(child);
             }
-            let (id, row, _) = describe::<true>(
+            let (id, mut row, _) = describe::<true>(
                 &node,
                 pid,
                 hwnd,
@@ -376,6 +389,7 @@ impl Tree {
                 depth,
                 !children.is_empty(),
             )?;
+            self.composite::<true>(&node, hwnd, pid, &mut row);
             for (i, child) in children.into_iter().enumerate().rev() {
                 pending.push((child, Some(id.clone()), i, depth + 1));
             }
@@ -387,6 +401,13 @@ impl Tree {
         if !owns(hwnd, pid) {
             return Err("window_changed");
         }
+        // Keep the raw items for ancestry checks. Expose each merged caption
+        // once so name-based consumers see one button, not a second label.
+        let captions: std::collections::HashSet<_> = items
+            .values()
+            .filter_map(|item| item.row["caption_id"].as_str())
+            .collect();
+        rows.retain(|r| !captions.contains(r["id"].as_str().unwrap_or_default()));
         self.items = items;
         Ok(rows)
     }
@@ -410,7 +431,10 @@ impl Tree {
         let mut key = id;
         loop {
             let saved = self.items.get(key).ok_or(STALE)?;
-            if !allowed::<false>(&current, hwnd, pid) || id_of(&current, hwnd, pid)? != key {
+            if (!allowed::<false>(&current, hwnd, pid)
+                && (background || !self.renderer_hit(&current, hwnd, pid)))
+                || id_of(&current, hwnd, pid)? != key
+            {
                 return Err(STALE);
             }
             if let Some(parent) = saved.row["parent"].as_str() {
@@ -426,7 +450,7 @@ impl Tree {
             }
         }
         let row = &target.row;
-        let (_, fresh, action) = describe::<false>(
+        let (_, mut fresh, action) = describe::<false>(
             &target.element,
             pid,
             hwnd,
@@ -435,6 +459,8 @@ impl Tree {
             row["depth"].as_u64().ok_or(STALE)? as usize,
             row["container"].as_bool().ok_or(STALE)?,
         )?;
+        let action =
+            action.or_else(|| self.composite::<false>(&target.element, hwnd, pid, &mut fresh));
         if &fresh != row || !allowed::<false>(&target.element, hwnd, pid) {
             return Err(STALE);
         }

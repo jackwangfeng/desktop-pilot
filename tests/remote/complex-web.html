@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Warehouse inventory - Stock adjustment</title>
+<style>
+ body { margin:0; font:18px system-ui }
+ #shelves { display:grid; grid-template-columns:repeat(10,1fr); line-height:36px }
+ #shade { position:fixed; inset:0; background:#273340dd }
+ iframe { position:fixed; top:9%; left:5%; width:min(720px,86vw); height:540px; background:white; border:0 }
+</style>
+<main id="shelves"></main>
+<div id="shade"></div>
+<iframe title="Inventory inspector"></iframe>
+<template id="editor">
+  <style>
+   body { font:20px system-ui; margin:1em; color:#234 }
+   input,button {font:inherit; margin:8px; padding:4px}
+   .covered { position:relative; display:inline-block }
+   .covered::after { content:""; position:absolute; inset:0; background:#bbb }
+  </style>
+  <h2>Inventory adjustment</h2>
+  <label>Units <input id="units" type="number" min="0" max="99"></label><br>
+  <label>Bin <input id="bin" type="text"></label><br>
+  <button id="apply">Check stock</button>
+  <button disabled>Unavailable</button>
+  <button onclick="this.replaceWith(this.cloneNode(true))">Rebuild</button><br>
+  <button>Details</button><button>Details</button>
+  <span class="covered"><button>Hidden action</button></span><br>
+  <input type="password" aria-label="Private input" autocomplete="off">
+  <div style="height:900px"></div>
+  <button>Below fold</button>
+  <script>
+    document.getElementById("apply").onclick=function(){
+      const units=document.getElementById("units").value;
+      const bin=document.getElementById("bin").value;
+      this.textContent=units==="37" && bin==="B-9" ? "Stock checked" : "Incomplete";
+    };
+  </script>
+</template>
+<script>
+  // Deliberately place a large covered branch before the form in tree order.
+  const shelves=document.getElementById("shelves");
+  for (let i=0;i<2450;i++){
+    const a=document.createElement("a");
+    a.href="#shelf"+i;
+    a.textContent="Shelf "+i;
+    shelves.appendChild(a);
+  }
+  const outer=document.querySelector("iframe");
+  const sub=outer.contentDocument.createElement("iframe");
+  sub.title="Stock editor";
+  sub.style="border:0;width:100%;height:500px";
+  sub.srcdoc=document.getElementById("editor").innerHTML;
+  outer.contentDocument.body.appendChild(sub);
+</script>

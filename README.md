@@ -11,15 +11,35 @@
 | Linux x64 | Flutter 查看器、CLI 和 MCP | 实验性 X11 脚本 |
 | 浏览器 | Flutter Web + Rust/WASM | 仅查看端 |
 
-当前源码版本为 **0.20.0+96**。下载包版本以官网为准。
+当前源码为 **0.20.0+105**。[官网稳定版](https://desktop.zzss.fun/#download)为 **0.20.0+96**。下文标注「源码预览」的功能需要从同一版本构建控制端和共享端，并使用仓库里的 Skill。
 
 [0.18.0 历史发布说明和升级步骤](docs/release-0.18.md) · [设备通讯录](docs/contacts.md) · [文件与图片](docs/files.md) · [检查更新](docs/updates.md)
 
 [模型接入与任务执行](docs/pilot-agent.md) · [实时视觉决策](docs/live-vision.md) · [切换视觉模型与技能回放](docs/visual-router.md) · [本地长期记忆与复测](docs/task-memory.md) · [自动学习与回放](docs/pilot-agent.md#自动学习与回放) · [视觉决策实验](docs/vision-compare.md) · [可选聊天技能](skills/wxgw-chat/SKILL.md)
 
+## 源码预览 · 让 Agent 看懂页面变化
+
+以“查询杭州天气”为例。Agent 先找到城市输入框和查询按钮，确认它们都在当前视图内，再一次发出填写和查询两个动作。若填写后页面重建，DesktopPilot 会在点击前重新核对按钮。目标失效时，Agent 能看到已经发送了哪一步，并根据新画面决定如何继续。
+
+| 要做什么 | CLI | MCP |
+| --- | --- | --- |
+| 读取前台窗口、控件分组与画面 | `session look` | `desktop_look` |
+| 续读网页控件，或截取原分辨率局部图 | `session look --more` 或 `session look --region X Y W H` | `desktop_look` 传 `more` 或 `region` |
+| 执行一个动作或一组已知步骤 | `session act`、`session flow` | `desktop_act`、`desktop_flow` |
+| 持续观察画面、控件与事件 | `session subscribe`、`sample`、`unsubscribe` | `desktop_subscribe`、`desktop_sample`、`desktop_unsubscribe` |
+| 跟踪队列进度和已派发动作 | `session runtime_state` | `desktop_runtime_state` |
+
+表中 CLI 命令以 `desktop-pilot` 开头。在已授权的整桌面会话中，默认由外层 Agent 规划。需要委派整个目标时，Linux 控制端也可使用 `desktop_run_goal`。
+
+- **读页面**　Windows UIA 改进复合按钮、输入框和可见文字提取，macOS AX 补充关联标签和命中检查。网页能提供哪些控件取决于浏览器和页面。分批读取时只用最新一批的 ID。
+- **执行和核验**　动作流最多包含 8 个不同控件。使用 `expect` 时，只有在完整控件表中核实了新出现的唯一目标名称，才返回 `verified=true`。高亮、动画和价格区域变化只能帮助定位，实际数值仍需单独读取。
+- **处理异常**　先读 `failure.reason` 和 `failure.execution`，再核对 `completed` 与 `actions`。遇到部分执行或结果未知，先检查现场，避免重复提交。后续业务决策由 Agent 做出。
+
+[示例与失败回执](skills/desktop-pilot/references/desktop-task.md) · [网页控件边界](docs/windows-uia-controls.md) · [持续感知](skills/desktop-pilot/references/streams.md) · [动作队列](skills/desktop-pilot/references/runtime.md) · [实时视觉实验](docs/live-vision.md)
+
 ## 在其他 Agent 中使用
 
-[DesktopPilot Skill](skills/desktop-pilot/SKILL.md) 提供本机窗口、远程 AI 邀请、MCP、视觉决策、技能回放与记忆的操作说明。将 `skills/desktop-pilot` 整个目录复制到 Codex 的 `~/.agents/skills/` 或 Claude Code 的 `~/.claude/skills/`，重新打开会话。另行安装与 Skill 匹配的完整桌面包，或按下文从源码构建。可设置 `DESKTOP_PILOT_BIN` 指向包含四个 pilot 工具的绝对目录。Windows 可直接使用随技能提供的 PowerShell 启动器。
+[DesktopPilot Skill](skills/desktop-pilot/SKILL.md) 提供本机窗口、远程 AI 邀请、MCP、视觉决策、技能回放与记忆的操作说明。[下载通用 Skill](https://desktop.zzss.fun/#skill)，按[多宿主安装说明](skills/desktop-pilot/INSTALL.md)选择 WorkBuddy、豆包工作、千问办公、Codex、Claude Code、Cursor、Gemini CLI、OpenCode 或 OpenClaw 的安装方式。其他宿主可直接调用 CLI 或接入 stdio MCP。另行安装与 Skill 匹配的完整桌面包，或按下文从源码构建。可设置 `DESKTOP_PILOT_BIN` 指向包含四个 pilot 工具的绝对目录。Windows 可直接使用随技能提供的 PowerShell 启动器。
 
 在新会话中试用「用 DesktopPilot 检查本机能力，只读，不截屏」。安装 Skill 不会自动授权远程控制或启用记忆。
 

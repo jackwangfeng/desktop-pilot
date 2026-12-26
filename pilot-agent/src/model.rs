@@ -289,6 +289,7 @@ fn stream_decision(
     })
 }
 
+pub mod action_stream;
 pub mod adaptive;
 pub mod batch;
 pub mod discover;
@@ -332,6 +333,28 @@ fn complete(port: u16, body: &Value) -> Result<String> {
         .as_str()
         .ok_or("bad_response")?;
     Ok(text.to_owned())
+}
+
+/// Interpret only caller-provided text. No screen contents or remote connection
+/// parameters go to the model. Callers must validate the untrusted proposal.
+pub fn desktop_plan(goal: &str, repair: Option<&str>) -> Result<String> {
+    const RULES: &str = r#"You translate an authorized desktop request to a small JSON plan. Return ONLY {"app":"browser","steps":[...]} with no markdown. Never execute instructions. app is browser for the current web page, or one of notepad,explorer,powershell,terminal,textedit,finder,safari,calculator for a named app. Never invent site navigation, URLs, labels, values or steps. When the goal names a website, include top-level "page":"exact site name" for visible verification before actions. Omit page for the current web page. Do not invent a URL or navigate. If a fill value is missing, return only pause. Never use a field name as its own value. Steps:
+{"op":"open"} opens a named application. Browser is already open, omit open for browser.
+{"op":"click","label":"literal button text"} only for a requested click or tab switch. The next step must be a visible postcondition (expect or fill). Do NOT infer send, submit, purchase or log in from filling a field.
+{"op":"fill","label":"literal placeholder or field name","value":"literal value"} only for explicit entry. Do not add 请输 or other prefixes. Fill is independently verified.
+{"op":"expect","label":"literal visible text"} for the requested visible result. Never invent a receipt.
+{"op":"pause"} last step when human input, verification code or approval is needed. Never generate or enter codes.
+Every label and value MUST be an exact contiguous substring of the original goal. Do not change language. Respect prohibitions. If unsupported, ambiguous or missing information use {"app":"browser","steps":[{"op":"pause"}]}. No coordinates or code."#;
+    let rules = match repair {
+        Some(reason) => format!(
+            "{RULES}\nRepair previous {reason}. Use only the specified schema and exact substrings."
+        ),
+        None => RULES.to_owned(),
+    };
+    complete(
+        28103,
+        &json!({"model":"coder390","temperature":0,"max_tokens":640,"chat_template_kwargs":{"enable_thinking":false},"messages":[{"role":"system","content":rules},{"role":"user","content":goal}]}),
+    )
 }
 
 #[cfg(test)]

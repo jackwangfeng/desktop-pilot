@@ -48,12 +48,39 @@ fn main() -> std::io::Result<()> {
     }
     if socket.is_empty() || socket == "--help" {
         println!(
-            "pilot-cli --fingerprint IP[:PORT]|ID\npilot-cli --via SSH_ALIAS --fingerprint IP[:PORT] (Unix)\npilot-cli --via SSH_ALIAS --password-stdin --desktop [--write] session (Unix)\nDesktop guide: target-v1. Prefer controls when mode=controls. Use invoke with id or set_text with id,value. Otherwise inspect the PNG. look returns a view and PNG. act takes view, action and its fields, checks the screen and returns the next PNG.\nDesktop keepalive: every 5s after observe, 15min idle expiry, reconnect on observation only\npilot-cli --password-stdin --desktop [--write] session (look, act, invoke, set_text, open_app, focus_window, wait_window, win_r, type_and_enter, observe, screenshot, move, click, double_click, right_click, drag, scroll, type_text, paste_text, key, hotkey, physical, switch_ime, toggle_ime, wait_change, release, handoff)\npilot-cli --local list_displays\npilot-cli --local desktop [--display KEY] [--write] session (observe, move, click, drag, scroll, handoff)\npilot-cli --local list_windows\npilot-cli --app list_windows (macOS)\npilot-cli --app|--local native-pool [--write] session (macOS)\npilot-cli --app|--local web XID [--write] session|script (macOS Chrome: observe, set_text, insert_text, replace_text, replace_input, invoke, handoff)\npilot-cli --local XID [--write] session\npilot-cli --local XID observe [new.png]\npilot-cli SOCKET|--invite-stdin|--password-stdin [observe [new.png] | list_windows | session]\npilot-cli --invites-stdin session (invitation array first, then explicit target per command)\nSession reads one JSON object per line. Use list_windows, select_window with xid (capture only), or focus_window (raise selected). Use wait_for with name, optional role, stable_ms and timeout_ms for one enabled control. Use wait_event with frame and timeout_ms (1-4000) for host-side control changes, handoff to revoke the AI invitation. Use wait_change for pixel changes since the last observation. Use locate with base and template to find a unique image crop. Use release to forget the current frame. Use inspect_window with an exact unique title for a controls-only frame. Use observe before invoke or set_text with frame, id and optional value. Use act_and_wait with action, frame, id and expect (name, optional role, stable_ms, timeout_ms) for single dispatch and outcome verification. Type quit to exit."
+            "pilot-cli --fingerprint IP[:PORT]|ID\npilot-cli --via SSH_ALIAS --fingerprint IP[:PORT] (Unix)\npilot-cli --via SSH_ALIAS --password-stdin --desktop [--write] session (Unix)\nDesktop guide: target-v1. For a plan use flow with view, steps (invoke or set_text by distinct visible id) and optional expect (new control name). Prefer controls when mode=controls. Use invoke with id or set_text with id,value. Otherwise inspect the PNG. look returns a view and PNG. When controls_more=true, use look with more=true for the next page. Only the latest view and IDs are valid. act takes view, action and its fields, checks the screen and returns the next PNG.\nDesktop runtime: runtime_state, queue_start, queue_push, queue_finish, queue_cancel. Queue acceptance is not execution.\nDesktop streams: subscribe (streams: video or keyframes, controls, events, ocr, state; max_fps 1-15), sample (reset optional), peek (parallel image), unsubscribe. No action grant.\nDesktop keepalive: adaptive after look, every 5s after observe, 15min idle expiry, reconnect on observation only\npilot-cli --password-stdin --desktop [--write] session (look, act, invoke, set_text, open_app, focus_window, wait_window, win_r, type_and_enter, observe, screenshot, move, click, double_click, right_click, drag, scroll, type_text, paste_text, key, hotkey, physical, switch_ime, toggle_ime, wait_change, release, handoff)\npilot-cli --local list_displays\npilot-cli --local desktop [--display KEY] [--write] session (observe, move, click, drag, scroll, handoff)\npilot-cli --local list_windows\npilot-cli --app list_windows (macOS)\npilot-cli --app|--local native-pool [--write] session (macOS)\npilot-cli --app|--local web XID [--write] session|script (macOS Chrome: observe, set_text, insert_text, replace_text, replace_input, invoke, handoff)\npilot-cli --local XID [--write] session\npilot-cli --local XID observe [new.png]\npilot-cli SOCKET|--invite-stdin|--password-stdin [observe [new.png] | list_windows | session]\npilot-cli --invites-stdin session (invitation array first, then explicit target per command)\nSession reads one JSON object per line. Use list_windows, select_window with xid (capture only), or focus_window (raise selected). Use wait_for with name, optional role, stable_ms and timeout_ms for one enabled control. Use wait_event with frame and timeout_ms (1-4000) for host-side control changes, handoff to revoke the AI invitation. Use wait_change for pixel changes since the last observation. Use locate with base and template to find a unique image crop. Use release to forget the current frame. Use inspect_window with an exact unique title for a controls-only frame. Use observe before invoke or set_text with frame, id and optional value. Use act_and_wait with action, frame, id and expect (name, optional role, stable_ms, timeout_ms) for single dispatch and outcome verification. Type quit to exit."
         );
         #[cfg(target_os = "linux")]
         println!(
-            "pilot-cli [--via SSH_ALIAS] --desktop-task PROFILE --login-file LOGIN --write (desktop_run_task)"
+            "pilot-cli [--via SSH_ALIAS] --desktop-task PROFILE --login-file LOGIN --write (desktop_run_task)\npilot-cli [--via SSH_ALIAS] --desktop-goal --login-file LOGIN --write (desktop_run_goal, goal JSON on stdin)"
         );
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if socket == "--desktop-goal" {
+        use std::io::Read;
+        let [flag, login, write] = args.as_slice() else {
+            return Err(io::Error::other("expected --login-file LOGIN --write"));
+        };
+        if flag != "--login-file" || write != "--write" {
+            return Err(io::Error::other("expected --login-file LOGIN --write"));
+        }
+        let mut data = Vec::new();
+        io::stdin().lock().take(65537).read_to_end(&mut data)?;
+        if data.len() > 65536 {
+            return Err(io::Error::other("goal too large"));
+        }
+        let args =
+            serde_json::from_slice(&data).map_err(|_| io::Error::other("expected goal JSON"))?;
+        let result = pilot_web::agent::desktop::task::goal::standalone(
+            login.as_ref(),
+            via.as_deref(),
+            args,
+        )?;
+        println!("{result}");
+        if result["verified"] != true {
+            std::process::exit(1)
+        }
         return Ok(());
     }
     #[cfg(target_os = "linux")]
@@ -110,7 +137,13 @@ fn main() -> std::io::Result<()> {
         };
         let mut client =
             pilot_web::agent::desktop::Desktop::login_via(&mut input, write, via.as_deref())?;
-        return session(input, |req| Ok(client.command(req)));
+        return session(input, |req| {
+            #[cfg(target_os = "linux")]
+            if req["op"] == "guide_task" {
+                return Ok(pilot_web::agent::desktop::task::attached(&mut client, req));
+            }
+            Ok(client.command(req))
+        });
     }
     if socket == "--local"
         && matches!(

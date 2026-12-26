@@ -34,6 +34,11 @@ fn identity(w: &Value) -> Value {
 
 impl Directory {
     fn list(&mut self, raw: &Value, writable: bool) -> io::Result<Value> {
+        self.list_bounded(raw, writable, false)
+    }
+
+    fn list_bounded(&mut self, raw: &Value, writable: bool, web: bool) -> io::Result<Value> {
+        let (max_w, max_h) = if web { (16384, 16384) } else { (1600, 1200) };
         self.rows.clear();
         self.selected = None;
         let bad = || io::Error::from(io::ErrorKind::InvalidData);
@@ -49,10 +54,10 @@ impl Directory {
                 || title.trim().is_empty()
                 || title.len() > 512
                 || title.chars().any(char::is_control)
-                || w["fits"] == false
+                || (!web && w["fits"] == false)
                 || w["protected"] == true
-                || !matches!(rect[2].as_u64(), Some(1..=1600))
-                || !matches!(rect[3].as_u64(), Some(1..=1200))
+                || !(1..=max_w).contains(&rect[2].as_u64().unwrap_or_default())
+                || !(1..=max_h).contains(&rect[3].as_u64().unwrap_or_default())
             {
                 continue;
             }
@@ -595,15 +600,83 @@ pub(super) fn foreground(raw: &Value) -> Option<(Value, Lease)> {
     if raw["controls_only"] != true || raw["ok"] != true {
         return None;
     }
+    // Web observations transport a bounded list only, never a full-window
+    // capture. Retain the directory's identity and protected-title checks.
+    let web = raw["web"] == true;
+    let window = &raw["window"];
+    if web && raw["controls"].as_array()?.len() > 256 {
+        return None;
+    }
     let list = Directory::default()
-        .list(&json!({"scope":"desktop","windows":[raw["window"]]}), true)
+        .list_bounded(&json!({"scope":"desktop","windows":[window]}), true, web)
         .ok()?;
     if list["windows"].as_array()?.len() != 1 {
         return None;
     }
-    let (mut view, lease) = Invitation::new(true).observation(raw).ok()?;
-    if !lease.actions.values().any(|(_, a)| !a.is_empty()) {
+    let (mut view, mut lease) = Invitation::new(true).observation(raw).ok()?;
+    if web {
+        // A title-equal name can be redacted. Omit that row and revoke
+        // its alias without losing unrelated controls on the same page.
+        view["controls"].as_array_mut()?.retain(|row| {
+            if row["name"].as_str().is_some_and(|n| !n.trim().is_empty()) {
+                return true;
+            }
+            if let Some(id) = row["id"].as_str() {
+                lease.actions.remove(id);
+            }
+            false
+        });
+    }
+    // A receipt or a continuation may contain only non-actionable static labels.
+    let labels = web
+        && view["controls"]
+            .as_array()?
+            .iter()
+            .any(|r| r["role"] == "label");
+    if !labels && !lease.actions.values().any(|(_, a)| !a.is_empty()) {
         return None;
+    }
+    if raw["web"] == true {
+        for row in view["controls"].as_array_mut()? {
+            let [x, y, w, h]: [u64; 4] = serde_json::from_value(row["rect"].clone()).ok()?;
+            if w == 0
+                || h == 0
+                || x.checked_add(w)? > window["rect"][2].as_u64()?
+                || y.checked_add(h)? > window["rect"][3].as_u64()?
+            {
+                return None;
+            }
+            let index = row["id"]
+                .as_str()?
+                .strip_prefix('c')?
+                .parse::<usize>()
+                .ok()?;
+            if let Some(bounds) = raw["controls"][index].get("frame_rect") {
+                let rect: [u32; 4] = serde_json::from_value(bounds.clone()).ok()?;
+                row["frame_rect"] = json!(rect);
+            }
+            if let Some(binding) = raw["controls"][index]["binding"]
+                .as_u64()
+                .filter(|v| *v > 0)
+            {
+                row["binding"] = json!(binding);
+            }
+            row["web"] = json!(true);
+            if raw["partial"] == true {
+                row["partial"] = json!(true);
+                let offset = raw["controlStart"].as_u64().unwrap_or(0);
+                if offset > 0 {
+                    row["control_start"] = json!(offset);
+                }
+                if let Some(next) = raw["controlNext"]
+                    .as_u64()
+                    .filter(|n| *n > offset && *n < 16384)
+                {
+                    row["control_next"] = json!(next);
+                }
+            }
+            row["revision"] = json!(raw["revision"].as_u64()?);
+        }
     }
     Some((view["controls"].take(), lease))
 }
@@ -611,6 +684,47 @@ pub(super) fn foreground(raw: &Value) -> Option<(Value, Lease)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_table_keeps_large_window_geometry_and_hides_private_metadata() {
+        let mut r = json!({"ok":true,"controls_only":true,"frame":"private-token",
+          "window":{"pid":44,"xid":83,"title":"private title","rect":[-1920,0,1920,1080],"fits":false},
+          "controls":[{"id":"private-id","document":"private-url","role":"text","name":"Email","enabled":true,"rect":[-200,100,160,32],"actions":["set_text"],"value":"private"},
+                      {"id":"secret","role":"secure","enabled":true,"name":"private","actions":["set_text"]}]});
+        assert!(foreground(&r).is_none());
+        r["web"] = json!(true);
+        r["revision"] = json!(1);
+        r["controls"][0]["binding"] = json!(5);
+        r["controls"].as_array_mut().unwrap().push(json!({"id":"hidden","name":"private title","role":"push-button","enabled":true,"rect":[-500,100,120,30],"actions":["invoke"]}));
+        let (rows, lease) = foreground(&r).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert!(!lease.actions.contains_key("c2"));
+        assert_eq!(rows[0]["rect"], json!([1720, 100, 160, 32]));
+        assert_eq!(rows[0]["web"], true);
+        assert_eq!(rows[0]["binding"], 5);
+        assert!(rows[0]["partial"].is_null());
+        r["partial"] = json!(true);
+        assert_eq!(foreground(&r).unwrap().0[0]["partial"], true);
+        r["controlStart"] = json!(12);
+        r["controlNext"] = json!(29);
+        let page = foreground(&r).unwrap().0;
+        assert_eq!(page[0]["control_start"], 12);
+        assert_eq!(page[0]["control_next"], 29);
+        r["controlNext"] = json!(12);
+        assert!(foreground(&r).unwrap().0[0].get("control_next").is_none());
+        assert!(!rows.to_string().contains("private"));
+        r["controls"][0]["rect"][2] = json!(201);
+        assert!(foreground(&r).is_none());
+        r["controls"][0]["rect"][2] = json!(160);
+        r["controls"][0]["role"] = json!("label");
+        r["controls"][0]["actions"] = json!([]);
+        let (labels, grant) = foreground(&r).unwrap();
+        assert_eq!(labels[0]["actions"], json!([]));
+        assert!(grant.actions.values().all(|(_, a)| a.is_empty()));
+        assert!(!labels.to_string().contains("private"));
+        r["window"]["protected"] = json!(true);
+        assert!(foreground(&r).is_none());
+    }
 
     #[test]
     fn foreground_aliases_and_actions_are_tied_to_the_frame() {

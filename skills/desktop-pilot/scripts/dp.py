@@ -52,7 +52,7 @@ def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print("dp.py doctor | desktop ADDRESS --guide --pin HEX [--via ALIAS] [--write] | {cli,agent,resident,mcp} [native arguments...]")
         if os.name == "posix":
-            print("Reuse: session list | session look | session send | session type VIEW | session type_and_enter VIEW | session paste VIEW | session quit")
+            print("Background: session start --login-file FILE [--via ALIAS] [--write] | session list | session flow < PLAN.json | session goal < GOAL_FILE | session look | session page | session find LABEL | session fill LABEL < VALUE_FILE | session send | session type VIEW | session type_and_enter VIEW | session paste VIEW | session quit")
             print("Multi-step desktop goals: desktop-pilot-task --auto --help")
             print("Standard MCP: mcp --login-file PATH [--desktop [--write]] | mcp --invite-file PATH")
             print("Form: do (--login-file PATH | --invite-file PATH) --planner PROFILE --write 'GOAL' (or - for stdin)")
@@ -72,6 +72,8 @@ def main(argv):
         from desktop_session import session
         return session(paths["cli"], args)
     if tool == "doctor":
+        sys.dont_write_bytecode = True
+        from guide_session import session_scope
         help_text = subprocess.check_output(
             [paths["cli"], "--help"], stdin=subprocess.DEVNULL, timeout=10
         )
@@ -86,6 +88,8 @@ def main(argv):
             json.dumps(
                 {
                     "platform": sys.platform,
+                    "desktop_flow": b"flow with view" in help_text,
+                    "desktop_run_goal": b"--desktop-goal" in help_text,
                     "mcp_private_file": os.name == "posix",
                     "bin": str(paths["agent"].parent),
                     "resolved_bin": str(paths["cli"].resolve().parent),
@@ -94,9 +98,11 @@ def main(argv):
                     "cli_desktop_keepalive": b"Desktop keepalive:" in help_text,
                     "cli_ssh_jump": os.name == "posix" and b"--via SSH_ALIAS" in help_text and bool(shutil.which("ssh")),
                     "desktop_guide": guide,
-                    "guide_sessions": guide and os.name == "posix" and bool(os.getenv("CODEX_THREAD_ID")),
-                    "desktop_task_hint": "For a multi-step desktop goal with a verifiable result prefer desktop-pilot-task --auto. For manual actions reuse session list / look / send.",
+                    "guide_sessions": guide and os.name == "posix" and bool(session_scope()),
+                    "desktop_task_hint": ("Plan from session look. Use desktop_flow or pipe a JSON plan to desktop-pilot session flow for visible controls." if b"flow with view" in help_text else "Use desktop-pilot-task --auto with an explicit scope and receipt."),
                     "cli_app_actions": b"open_app, focus_window, wait_window" in help_text,
+                    "desktop_runtime": b"Desktop runtime:" in help_text,
+                    "desktop_streams": b"Desktop streams:" in help_text,
                     "desktop_controls": b"mode=controls" in help_text,
                     "desktop_guard": "target-v1" if b"Desktop guide: target-v1" in help_text else None,
                     "desktop_hint": f"dp.py desktop ADDRESS{mode} --pin VERIFIED_HEX [--via ALIAS] [--write]. Supply only the password on stdin line 1. {next_step} Keep this session open." if b"--password-stdin --desktop" in help_text else None,

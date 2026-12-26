@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<title>DP 测试目录</title>
+<style>
+body{max-width:1040px;margin:8vh auto;font:20px system-ui;color:#19314d;background:#f4f6fa}
+article,section{background:white;padding:28px;border-radius:16px;margin:20px 0}
+button{background:#13549a;color:white;border:0;border-radius:6px;padding:12px 20px;font:inherit;margin-right:20px}
+button[aria-pressed=true]{background:#156036}button:disabled{background:#b4bfcc}
+main{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+[hidden]{display:none}
+</style>
+<h1>存储设备 · 离线测试</h1>
+<p>仅在本页模拟操作，不会创建真实订单。</p>
+<main>
+<article><h2>北辰 A7</h2><p>M.2 NVMe · 1TB / 4TB</p><p>¥799 起</p><button onclick="show(0)">查看北辰 A7</button></article>
+<article><h2>远山 B5</h2><p>M.2 NVMe · 2TB / 4TB</p><p>¥1099 起</p><button onclick="show(1)">查看远山 B5</button></article>
+</main>
+<section hidden></section>
+<script>
+const list=document.querySelector('main'),panel=document.querySelector('section');
+let count=0;
+function show(i){
+ list.hidden=true;
+ panel.hidden=false;
+ const name=['北辰 A7','远山 B5'][i];
+ panel.innerHTML='<h2>'+name+' · M.2 NVMe</h2><p>选择容量</p><button>'+[1,2][i]+'TB</button><button>4TB</button><p id="price">请选择规格</p><button disabled>加入测试清单</button><button>返回目录</button>';
+ const buttons=panel.querySelectorAll('button');
+ for(let j=0;j<2;j++)buttons[j].onclick=()=>{
+   buttons[0].setAttribute('aria-pressed',j===0);
+   buttons[1].setAttribute('aria-pressed',j===1);
+   const offer=name+' '+buttons[j].textContent+' ¥'+[[799,3399],[1099,2799]][i][j];
+   panel.querySelector('#price').textContent=offer;
+   buttons[2].disabled=false;
+   buttons[2].onclick=()=>{
+     ++count;
+     panel.innerHTML='<h2>已加入测试清单</h2><p>'+offer+' × '+count+'</p><button disabled>完成</button>';
+     document.title='DP 测试回执 '+offer+' × '+count;
+   };
+ };
+ buttons[3].onclick=()=>{panel.hidden=true;panel.innerHTML='';list.hidden=false};
+}
+</script></html>

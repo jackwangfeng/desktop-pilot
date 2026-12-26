@@ -670,7 +670,9 @@ extension DesktopTarget.Display {
     "safari": ("com.apple.Safari", "/Applications/Safari.app")
   ]
   let pid: pid_t
+  static let browsers = ["com.google.Chrome","com.microsoft.edgemac","org.mozilla.firefox","com.apple.Safari"]
   let name: String
+  var browser: Bool { name == "browser" || name == "safari" }
   let window: AXUIElement?
   let field: AXUIElement?
   let bounds: CGRect?
@@ -688,7 +690,7 @@ extension DesktopTarget.Display {
     window = element("AXFocusedWindow")
     field = element("AXFocusedUIElement")
     bounds = window.flatMap { AXTarget.rect($0) }
-    name = Self.apps.first { $0.value.0 == app.bundleIdentifier }?.key ?? "other"
+    name = Self.apps.first { $0.value.0 == app.bundleIdentifier }?.key ?? (Self.browsers.contains(app.bundleIdentifier ?? "") ? "browser" : "other")
   }
 
   func matches(_ other: Self?) -> Bool {

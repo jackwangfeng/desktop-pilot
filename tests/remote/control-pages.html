@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>DP control pages fixture</title>
+<style>
+main {display:grid;grid-template-columns:repeat(8, 90px);gap:4px}
+button {height:32px}
+</style>
+<main></main>
+<script>
+for(let n=0;n<80;n++){
+  const button=document.createElement('button');
+  button.textContent='Item '+n;
+  button.onclick=()=>button.textContent='Selected '+n;
+  document.querySelector('main').append(button);
+}
+</script>

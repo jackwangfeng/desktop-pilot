@@ -521,18 +521,13 @@ fn desktop_focus() -> Option<[usize; 5]> {
 
 // Report only the visible client area of the focused control, in the
 // same pixel space as the frame. No HWND, title or control text is sent.
-fn focus_rect(
-    focus: [usize; 5],
-    display: screen::Display,
-    w: usize,
-    h: usize,
-) -> Option<[usize; 4]> {
+fn client_rect(handle: usize, display: screen::Display, w: usize, h: usize) -> Option<[usize; 4]> {
     use windows::Win32::{
         Foundation::{HWND, POINT, RECT},
         Graphics::Gdi::ClientToScreen,
         UI::WindowsAndMessaging::GetClientRect,
     };
-    let hwnd = HWND(focus[1] as *mut _);
+    let hwnd = HWND(handle as *mut _);
     let mut rect = RECT::default();
     let mut origin = POINT::default();
     unsafe {
@@ -556,6 +551,63 @@ fn focus_rect(
     Some([x, y, width, height])
 }
 
+// Bound automatic browser work to the foreground client. Prefer the visible
+// renderer surface when Chromium exposes one. Never infer bounds from a title.
+fn browser_rect(root: usize, display: screen::Display, w: usize, h: usize) -> Option<[usize; 4]> {
+    use windows::{
+        Win32::{
+            Foundation::{HWND, LPARAM},
+            UI::WindowsAndMessaging::{
+                EnumChildWindows, GetClassNameW, GetForegroundWindow, IsWindowVisible,
+            },
+        },
+        core::BOOL,
+    };
+    if unsafe { GetForegroundWindow() }.0 as usize != root {
+        return None;
+    }
+    let bounds = client_rect(root, display, w, h)?;
+    unsafe extern "system" fn collect(child: HWND, arg: LPARAM) -> BOOL {
+        let mut name = [0u16; 64];
+        if unsafe { IsWindowVisible(child) }.as_bool() {
+            let n = unsafe { GetClassNameW(child, &mut name) } as usize;
+            if name[..n]
+                .iter()
+                .copied()
+                .eq("Chrome_RenderWidgetHostHWND".encode_utf16())
+            {
+                // EnumChildWindows calls the callback synchronously.
+                let list = unsafe { &mut *(arg.0 as *mut Vec<usize>) };
+                list.push(child.0 as usize);
+                return BOOL::from(list.len() < 32);
+            }
+        }
+        BOOL::from(true)
+    }
+    let mut children = vec![];
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(HWND(root as *mut _)),
+            Some(collect),
+            LPARAM(std::ptr::from_mut(&mut children) as isize),
+        );
+    }
+    let [left, top, bw, bh] = bounds;
+    let surface = children
+        .into_iter()
+        .filter_map(|child| client_rect(child, display, w, h))
+        .filter(|&[x, y, cw, ch]| {
+            x >= left
+                && y >= top
+                && x + cw <= left + bw
+                && y + ch <= top + bh
+                && cw >= bw / 2
+                && ch >= bh / 3
+        })
+        .max_by_key(|r| r[2] * r[3]);
+    (unsafe { GetForegroundWindow() }.0 as usize == root).then_some(surface.unwrap_or(bounds))
+}
+
 struct Connection {
     /// A LocalSystem worker offers pixels and input, never UI Automation.
     screen_only: bool,
@@ -570,6 +622,11 @@ struct Connection {
     lease: Option<u64>,
     last_frame: Grant,
     guided_window: Option<Box<Connection>>,
+    web: Option<(u64, Tree)>,
+    web_identity: Vec<(String, String, String, Value)>,
+    web_revision: u64,
+    web_bindings: Vec<u64>,
+    web_cursor: Option<crate::uia::WebCursor>,
     required_focus: Option<[usize; 5]>,
     focus: Option<[usize; 5]>,
     focus_epoch: u64,
@@ -611,6 +668,11 @@ impl Connection {
             lease: None,
             last_frame: None,
             guided_window: None,
+            web: None,
+            web_identity: vec![],
+            web_revision: 0,
+            web_bindings: vec![],
+            web_cursor: None,
             required_focus: None,
             focus: None,
             focus_epoch: 0,
@@ -745,6 +807,102 @@ impl Connection {
         Ok(json!({"window":current,"controls":controls}))
     }
 
+    fn inspect_browser(
+        &mut self,
+        focus: [usize; 5],
+        display: screen::Display,
+        seq: u64,
+        frame_size: [usize; 2],
+        offset: usize,
+    ) -> Option<Value> {
+        if focus[2..] != [0, 0, 0] || desktop_focus() != Some(focus) {
+            return None;
+        }
+        let xid = focus[0] as u32;
+        if xid as i32 as isize as usize != focus[0] {
+            return None;
+        }
+        let window = window::info(xid).ok()?;
+        let pid = window["pid"].as_u64()? as u32;
+        let [l, t, w, h] = browser_rect(
+            focus[0],
+            display,
+            display.size.0 as usize,
+            display.size.1 as usize,
+        )?;
+        let x = display.origin.0 + l as i32;
+        let y = display.origin.1 + t as i32;
+        let mut tree = Tree::new().ok()?;
+        let (mut controls, partial) = tree
+            .web_page(
+                windows::Win32::Foundation::HWND(focus[0] as _),
+                pid,
+                [x, y, x + w as i32, y + h as i32],
+                offset,
+                &mut self.web_cursor,
+            )
+            .ok()?;
+        if controls.is_empty()
+            || desktop_focus() != Some(focus)
+            || window::info(xid).ok()? != window
+        {
+            return None;
+        }
+        // Export only frame-relative geometry. The window may span displays.
+        for row in &mut controls {
+            let rect: [i64; 4] = serde_json::from_value(row["rect"].clone()).ok()?;
+            let mut bounds = [0usize; 4];
+            for (axis, (origin, size)) in [
+                (display.origin.0, display.size.0),
+                (display.origin.1, display.size.1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let start = usize::try_from(rect[axis].checked_sub(origin as i64)?).ok()?;
+                let end = start.checked_add(usize::try_from(rect[axis + 2]).ok()?)?;
+                let size = size as usize;
+                if end > size || start >= end {
+                    return None;
+                }
+                bounds[axis] = start.checked_mul(frame_size[axis])? / size;
+                bounds[axis + 2] = end.checked_mul(frame_size[axis])?.div_ceil(size) - bounds[axis];
+            }
+            row["frame_rect"] = json!(bounds);
+        }
+        // Keep native identities local across grant refreshes, including
+        // intervening video-only frames. Same labels can refer to a new tab.
+        let identity = controls
+            .iter()
+            .map(|c| {
+                (
+                    c["document"].as_str().unwrap_or_default().to_owned(),
+                    c["frame_document"].as_str().unwrap_or_default().to_owned(),
+                    c["id"].as_str().unwrap_or_default().to_owned(),
+                    c["caption_path"].clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if self.web_identity != identity {
+            self.web_revision = self.web_revision.checked_add(1)?;
+            // A local generation per slot. Never expose runtime IDs, URLs or document IDs.
+            self.web_bindings.resize(identity.len(), self.web_revision);
+            for (index, key) in identity.iter().enumerate() {
+                if self.web_identity.get(index) != Some(key) {
+                    self.web_bindings[index] = self.web_revision;
+                }
+            }
+            self.web_identity = identity;
+        }
+        for (row, generation) in controls.iter_mut().zip(&self.web_bindings) {
+            row["binding"] = json!(generation);
+        }
+        self.web = Some((seq, tree));
+        Some(
+            json!({"ok":true,"controls_only":true,"web":true,"partial":partial,"controlStart":offset,"controlNext":self.web_cursor.as_ref()?.next(),"revision":self.web_revision,"window":window,"frame":seq.to_string(),"controls":controls}),
+        )
+    }
+
     fn inspect_foreground(
         &mut self,
         focus: [usize; 5],
@@ -809,7 +967,11 @@ impl Connection {
             self.last_frame = None;
         }
         let guided = self.writable && !self.screen_only && req["guidedControls"] == true;
+        if stale || req.get("input").is_some() {
+            self.web_cursor = None;
+        }
         let old_window = self.guided_window.take();
+        let old_web = self.web.take();
         let mut accepted = None;
         let mut app_error = None;
         if let Some(events) = req.get("input") {
@@ -826,7 +988,63 @@ impl Connection {
                 && time.elapsed() < Duration::from_secs(3)
             {
                 let event = &events[0];
-                if event["kind"] == "control" {
+                if event["kind"] == "fillField" {
+                    use windows::Win32::Foundation::{HWND, POINT};
+                    let focus = prior_focus.ok_or("invalid_input")?;
+                    let (w, h) = source;
+                    let x = event["x"]
+                        .as_u64()
+                        .filter(|x| *x < w as u64)
+                        .ok_or("invalid_input")? as usize;
+                    let y = event["y"]
+                        .as_u64()
+                        .filter(|y| *y < h as u64)
+                        .ok_or("invalid_input")? as usize;
+                    let value = event["value"]
+                        .as_str()
+                        .filter(|s| {
+                            !s.trim().is_empty()
+                                && s.chars().count() <= 256
+                                && !s.chars().any(char::is_control)
+                        })
+                        .ok_or("invalid_input")?;
+                    if stale
+                        || self.screen_only
+                        || events.len() != 1
+                        || focus[2..] != [0, 0, 0]
+                        || !crate::desktop_apps::available()
+                        || desktop_focus() != Some(focus)
+                    {
+                        return Err("invalid_input");
+                    }
+                    let pt = POINT {
+                        x: display.origin.0
+                            + ((2 * x + 1) * display.size.0 as usize / (2 * w)) as i32,
+                        y: display.origin.1
+                            + ((2 * y + 1) * display.size.1 as usize / (2 * h)) as i32,
+                    };
+                    let guard = || {
+                        revoke.check()?;
+                        display.verify()?;
+                        if revoke.paused.load(Ordering::Acquire)
+                            || time.elapsed() >= Duration::from_secs(3)
+                            || !desktop_focus()
+                                .is_some_and(|f| f[0] == focus[0] && f[2..] == [0, 0, 0])
+                            || crate::desktop_apps::foreground() != "browser"
+                            || !browser_rect(focus[0], display, w, h).is_some_and(|[l, t, r, b]| {
+                                x >= l && x - l < r && y >= t && y - t < b
+                            })
+                        {
+                            return Err("focus_changed");
+                        }
+                        Ok(())
+                    };
+                    let result = Tree::new().map_err(|_| "field_not_found").and_then(|tree| {
+                        tree.fill_web_edit(HWND(focus[0] as _), pt, value, None, guard)
+                    });
+                    accepted = Some(result.is_ok());
+                    app_error = result.err();
+                } else if event["kind"] == "control" {
                     if !guided
                         || stale
                         || events.len() != 1
@@ -836,14 +1054,42 @@ impl Connection {
                     {
                         return Err("invalid_input");
                     }
-                    let mut child = old_window.ok_or("expired_frame")?;
                     drop(modes);
-                    let result = child.dispatch(event.clone(), revoke);
+                    let result = if let Some((bound, tree)) = old_web {
+                        if bound != seq || event["frame"] != seq.to_string() {
+                            return Err("expired_frame");
+                        }
+                        let guard = || {
+                            revoke.check()?;
+                            display.verify()?;
+                            if revoke.paused.load(Ordering::Acquire)
+                                || time.elapsed() >= Duration::from_secs(3)
+                                || shared.lock().map_err(|_| "display_changed")?.generation
+                                    != self.generation
+                                || crate::desktop_apps::foreground() != "browser"
+                                || !desktop_focus().is_some_and(|f| {
+                                    Some(f) == prior_focus
+                                        || (event["op"] == "set_text"
+                                            && f[2..] == [0, 0, 0]
+                                            && prior_focus.is_some_and(|old| old[0] == f[0]))
+                                })
+                            {
+                                return Err("focus_changed");
+                            }
+                            Ok(())
+                        };
+                        tree.web_action(event, guard).map(|()| json!({"ok":true}))
+                    } else {
+                        old_window
+                            .ok_or("expired_frame")?
+                            .dispatch(event.clone(), revoke)
+                    };
                     modes = shared.lock().map_err(|_| "display_changed")?;
                     match result {
                         Ok(r) if r["ok"] == true => accepted = Some(true),
                         Err(
-                            reason @ ("stale_image" | "stale_controls" | "unstable_window"
+                            reason @ ("field_not_empty" | "field_not_editable" | "field_not_found"
+                            | "stale_image" | "stale_controls" | "unstable_window"
                             | "focus_changed"),
                         ) => app_error = Some(reason),
                         _ => {}
@@ -970,12 +1216,32 @@ impl Connection {
                 self.focus = focus;
             }
             if let Some(target) = focus {
-                if let Some(rect) = focus_rect(target, current, w, h) {
+                if let Some(rect) = client_rect(target[1], current, w, h) {
                     reply["focusRect"] = json!(rect);
                 }
+                if reply["windowsApp"] == "browser"
+                    && let Some(rect) = browser_rect(target[0], current, w, h)
+                {
+                    reply["browserRect"] = json!(rect);
+                    reply["browserFill"] = json!(true);
+                }
                 reply["focusEpoch"] = json!(self.focus_epoch);
-                if guided && let Some(tree) = self.inspect_foreground(target, &shared, revoke) {
-                    reply["guidedWindow"] = tree;
+                if guided {
+                    let tree = if reply["windowsApp"] == "browser" {
+                        self.inspect_browser(
+                            target,
+                            current,
+                            seq,
+                            [w, h],
+                            req["controlStart"].as_u64().unwrap_or_default() as usize,
+                        )
+                    } else {
+                        self.inspect_foreground(target, &shared, revoke)
+                    };
+                    if let Some(tree) = tree {
+                        revoke.check()?;
+                        reply["guidedWindow"] = tree;
+                    }
                 }
             }
             reply["displayGeneration"] = json!(self.generation);
