@@ -11,13 +11,13 @@
 | Linux x64 | Flutter 查看器、CLI 和 MCP | 实验性 X11 脚本 |
 | 浏览器 | Flutter Web + Rust/WASM | 仅查看端 |
 
-当前源码为 **0.20.0+105**。[官网稳定版](https://desktop.zzss.fun/#download)为 **0.20.0+96**。下文标注「源码预览」的功能需要从同一版本构建控制端和共享端，并使用仓库里的 Skill。
+当前版本 **0.21.0（构建 106）**。[下载桌面端与配套 Skill](https://desktop.zzss.fun/#download) · [本版变化与升级说明](docs/release-0.21.md)
 
 [0.18.0 历史发布说明和升级步骤](docs/release-0.18.md) · [设备通讯录](docs/contacts.md) · [文件与图片](docs/files.md) · [检查更新](docs/updates.md)
 
 [模型接入与任务执行](docs/pilot-agent.md) · [实时视觉决策](docs/live-vision.md) · [切换视觉模型与技能回放](docs/visual-router.md) · [本地长期记忆与复测](docs/task-memory.md) · [自动学习与回放](docs/pilot-agent.md#自动学习与回放) · [视觉决策实验](docs/vision-compare.md) · [可选聊天技能](skills/wxgw-chat/SKILL.md)
 
-## 源码预览 · 让 Agent 看懂页面变化
+## 0.21.0 · 让 Agent 看懂页面变化
 
 以“查询杭州天气”为例。Agent 先找到城市输入框和查询按钮，确认它们都在当前视图内，再一次发出填写和查询两个动作。若填写后页面重建，DesktopPilot 会在点击前重新核对按钮。目标失效时，Agent 能看到已经发送了哪一步，并根据新画面决定如何继续。
 

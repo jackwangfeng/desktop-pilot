@@ -1,6 +1,6 @@
 # DesktopPilot Skill 安装指南
 
-官网 Skill 0.20.2 配套已发布的 DesktopPilot 0.20.0。仓库版包含开发中的会话命令，使用时请从同一提交构建桌面工具并安装对应 Skill。Python 启动器要求 Python 3.9+，Windows 的基础自检和原生工具也可用 PowerShell。根据客户端选择以下一种方式，避免重复加载。安装前先备份同名旧目录。
+Skill 0.21.0 配套 DesktopPilot 0.21.0（构建 106）。建议控制端和共享端同时更新。Python 启动器要求 Python 3.9+，Windows 的基础自检和原生工具也可用 PowerShell。根据客户端选择以下一种方式，避免重复加载。安装前先备份同名旧目录。
 
 ## 国内桌面助手
 
